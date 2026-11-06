@@ -1,0 +1,45 @@
+version: '3.8'
+
+services:
+  bhoomi-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bhoomi-gov-edition:1.0.0-pilot
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - STORAGE_ENCRYPTION_KEY=${STORAGE_ENCRYPTION_KEY:-bhoomi_default_airgap_key_32chars}
+      - OCR_PSM=PSM_4
+    volumes:
+      - bhoomi-data:/app/storage
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - internal-net
+
+  nginx-proxy:
+    image: nginx:1.25-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    depends_on:
+      - bhoomi-api
+    networks:
+      - internal-net
+
+volumes:
+  bhoomi-data:
+    driver: local
+
+networks:
+  internal-net:
+    driver: bridge

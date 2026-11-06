@@ -1,0 +1,6 @@
+{
+  "name": "BhoomiAI Government Edition",
+  "description": "Assistive land records digitization, human-in-the-loop verification, rule-based extraction, tamper-evident audit chaining, and state record reconciliation ready for safe-to-host audit.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

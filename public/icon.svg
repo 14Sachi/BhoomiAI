@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="104" fill="#0f766e"/>
+  <circle cx="256" cy="256" r="190" fill="#115e59" stroke="#14b8a6" stroke-width="8"/>
+  <!-- Map parcel outlines -->
+  <path d="M160 210 L256 150 L352 210 L352 330 L256 390 L160 330 Z" fill="#042f2e" stroke="#5eead4" stroke-width="12" stroke-linejoin="round"/>
+  <!-- Survey grid lines -->
+  <path d="M256 150 L256 390" stroke="#5eead4" stroke-width="8" stroke-dasharray="10 8"/>
+  <path d="M160 270 L352 270" stroke="#5eead4" stroke-width="8" stroke-dasharray="10 8"/>
+  <circle cx="256" cy="270" r="28" fill="#f59e0b" stroke="#ffffff" stroke-width="6"/>
+  <!-- Seal laurel / document ribbon -->
+  <path d="M200 410 Q256 430 312 410" fill="none" stroke="#fef08a" stroke-width="10" stroke-linecap="round"/>
+</svg>

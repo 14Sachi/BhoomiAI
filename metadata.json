@@ -1,0 +1,6 @@
+{
+  "name": "BhoomiAI",
+  "description": "Intelligent Land Record Digitization and Validation System for Indian land administration with OCR, bilingual extraction, automated validation, duplicate detection, and human verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

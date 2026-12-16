@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="820" viewBox="0 0 1100 820">
+  <rect width="1100" height="820" fill="#EAE4D3" />
+  <rect x="34" y="34" width="1032" height="752" fill="#F2EDE0" stroke="#7A7363" stroke-width="2" />
+  <g transform="rotate(-1.2 550 410)" font-family="DejaVu Sans, Arial, sans-serif" fill="#23211D">
+    <text x="550" y="96" text-anchor="middle" font-size="28" font-weight="700">SYNTHETIC LAND REVENUE TEST FIXTURE</text>
+    <text x="550" y="132" text-anchor="middle" font-size="20" font-weight="600">SAMPLE EXTRACT (FORM 7/12 — NOT A REAL RECORD)</text>
+    <line x1="90" y1="158" x2="1010" y2="158" stroke="#5E584C" stroke-width="2" />
+
+    <text x="100" y="218" font-size="24">Owner Name: Demo Holder Gamma</text>
+    <text x="100" y="266" font-size="24">Survey Number: SYN-512/4A</text>
+    <text x="100" y="314" font-size="24">Khasra Number: SYN-140/2</text>
+    <text x="100" y="362" font-size="24">Khata Number: KH-TEST-331</text>
+    <text x="100" y="410" font-size="24">Total Area: 1.85 Hectares</text>
+    <text x="100" y="458" font-size="24">Village: Testwadi</text>
+    <text x="100" y="506" font-size="24">Tehsil: Demo Taluka</text>
+    <text x="100" y="554" font-size="24">District: Testnagar</text>
+    <text x="100" y="602" font-size="24">Land Type: Agricultural</text>
+    <text x="100" y="650" font-size="24">Ownership Details: Bhumidhar Synthetic Fixture</text>
+    <text x="100" y="698" font-size="24">Mutation Number: MUT-SYN-0552</text>
+    <text x="100" y="746" font-size="24">Registration Number: REG-SYN-0189</text>
+  </g>
+</svg>

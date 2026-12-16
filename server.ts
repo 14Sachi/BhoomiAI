@@ -3,7 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express from 'express';
+import helmet from 'helmet';
 import { createServer as createViteServer } from 'vite';
+import { ensureTessdataDownloaded } from './src/pipeline/tessdataManager.ts';
 import { createApiRouter } from './src/server/routes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -11,9 +13,74 @@ const __dirname = path.dirname(__filename);
 const isProduction = process.env['NODE_ENV'] === 'production';
 const PORT = Number(process.env['PORT'] || 3000);
 
+export function createHelmetMiddleware(prodMode: boolean) {
+  return helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: [
+          "'self'",
+          // Firebase Auth Google Sign-In popup helper scripts
+          'https://apis.google.com',
+          'https://accounts.google.com',
+          'https://www.gstatic.com',
+          // Dev-only relaxation: Vite dev HTML/React preamble may inject inline module scripts
+          ...(!prodMode ? ["'unsafe-inline'"] : []),
+        ],
+        styleSrc: [
+          "'self'",
+          // Relaxation: required for Vite dev CSS injection (<style data-vite-dev-id>),
+          // Tailwind/Recharts computed inline styles, and React style attributes
+          "'unsafe-inline'",
+          // Google Fonts stylesheets (IBM Plex Mono, Noto Sans Devanagari, Plus Jakarta Sans, Public Sans)
+          'https://fonts.googleapis.com',
+        ],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+        imgSrc: [
+          "'self'",
+          'data:',
+          // Relaxation: blob: URLs are used for authenticated document scan/processed image previews
+          'blob:',
+          'https://*.googleusercontent.com',
+        ],
+        connectSrc: [
+          "'self'",
+          // Firebase Auth & Google Sign-In token/identity endpoints
+          'https://identitytoolkit.googleapis.com',
+          'https://securetoken.googleapis.com',
+          'https://apis.google.com',
+          'https://www.googleapis.com',
+          'https://*.firebaseapp.com',
+          'https://*.googleapis.com',
+        ],
+        frameSrc: [
+          "'self'",
+          // Relaxation: blob: URLs are used for authenticated PDF previews in VerificationWorkspace
+          'blob:',
+          // Firebase Auth popup & Google Sign-In iframe endpoints
+          'https://*.firebaseapp.com',
+          'https://accounts.google.com',
+        ],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        // Relaxation: allow embedding inside Google AI Studio preview frame while blocking arbitrary origins
+        frameAncestors: ["'self'", 'https://aistudio.google.com', 'https://*.googleusercontent.com'],
+      },
+    },
+    // Relaxation: required so Firebase signInWithPopup can communicate back via window.opener
+    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+    // Relaxation: disabled so Google Fonts and Firebase assets load without CORP headers
+    crossOriginEmbedderPolicy: false,
+    // Relaxation: delegated to CSP frame-ancestors above so AI Studio preview iframe works
+    frameguard: false,
+  });
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.use(createHelmetMiddleware(isProduction));
 
   const allowedOrigins = new Set<string>([
     'http://localhost:3000',
@@ -123,12 +190,29 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
+  if (!process.env['BHOOMI_ADMIN_PASSCODE']?.trim()) {
+    console.warn(
+      '[BhoomiAI] Warning: BHOOMI_ADMIN_PASSCODE is not set. First-run administrator bootstrap (POST /api/auth/bootstrap-admin) is disabled and will return 403 until configured.',
+    );
+  }
+
+  // Download tessdata at startup into gitignored uploads/tessdata cache
+  void ensureTessdataDownloaded().catch((err) => {
+    console.warn(
+      '[BhoomiAI] Warning: Unable to prefetch Tesseract tessdata at startup:',
+      err instanceof Error ? err.message : 'unknown error',
+    );
+  });
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`BhoomiAI server running on http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'development'})`);
   });
 }
 
-startServer().catch((error) => {
-  console.error('Failed to start BhoomiAI server:', error);
-  process.exit(1);
-});
+const isDirectRun = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === __filename;
+if (isDirectRun) {
+  startServer().catch((error) => {
+    console.error('Failed to start BhoomiAI server:', error);
+    process.exit(1);
+  });
+}

@@ -14,6 +14,7 @@ import type {
 import { extractLandRecordFields } from './extractor.ts';
 import { isGeminiVisionAvailable, runGeminiVisionOcr } from './geminiVisionOcr.ts';
 import { preprocessImageBuffer } from './preprocessor.ts';
+import { ensureTessdataDownloaded, TESSDATA_CACHE_DIR } from './tessdataManager.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -38,7 +39,6 @@ export interface OcrExecutionResult {
   escalationReason?: string | null;
 }
 
-const TESSDATA_CACHE_DIR = path.resolve(process.cwd(), 'uploads', 'tessdata');
 const MAX_PDF_OCR_PAGES = 5;
 const MAX_DOCX_EMBEDDED_IMAGES = 8;
 const MAX_DOCX_MEDIA_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MB ZIP-bomb safety cap
@@ -56,7 +56,7 @@ async function recognizeSingleImageFile(
   imagePath: string,
   langCode: string,
 ): Promise<SingleImageOcrPass> {
-  await fs.mkdir(TESSDATA_CACHE_DIR, { recursive: true });
+  await ensureTessdataDownloaded([langCode]);
   const { createWorker } = await import('tesseract.js');
   const worker = await createWorker(langCode, 1, {
     cachePath: TESSDATA_CACHE_DIR,

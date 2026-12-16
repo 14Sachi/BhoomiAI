@@ -1,0 +1,12 @@
+SYNTHETIC REVENUE OFFICE RE-SCAN — DUPLICATE CHECK FIXTURE
+Owner Name: Demo Holder Alpha
+Survey Number: SYN-142/2A
+Khasra Number: SYN-88/4
+Khata Number: KH-TEST-204
+Total Area: 2.80 Hectares
+Village: Samplepur
+Tehsil: Demo Tehsil
+District: Testnagar
+Land Type: Irrigated Agricultural
+Ownership Details: Bhumidhar Class I (Synthetic Fixture)
+Mutation Number: MUT-SYN-0109

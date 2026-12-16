@@ -37,7 +37,7 @@ async function resolveBearerToken(): Promise<string | null> {
   if (authMode === 'local' && inMemoryToken) {
     return inMemoryToken;
   }
-  if (authMode === 'firebase' || firebaseAuth.currentUser) {
+  if (firebaseAuth && (authMode === 'firebase' || firebaseAuth.currentUser)) {
     await firebaseAuth.authStateReady();
     const user = firebaseAuth.currentUser;
     if (user) {
@@ -49,9 +49,11 @@ async function resolveBearerToken(): Promise<string | null> {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -82,7 +84,8 @@ async function apiRequest<T>(
     const message =
       (data && typeof data.error === 'string' ? data.error : null) ||
       `Request failed with status ${response.status}`;
-    throw new ApiError(message, response.status);
+    const code = data && typeof data.code === 'string' ? data.code : undefined;
+    throw new ApiError(message, response.status, code);
   }
 
   return data as T;
@@ -119,7 +122,7 @@ export const bhoomiApi = {
     ),
 
   getAuthStatus: () =>
-    apiRequest<{ hasUsers: boolean; hasAdmin: boolean; envAdminPasscodeConfigured: boolean }>(
+    apiRequest<{ hasUsers: boolean; hasAdmin: boolean; envAdminPasscodeConfigured?: boolean }>(
       '/api/auth/status',
       { skipAuth: true },
     ),
@@ -132,19 +135,6 @@ export const bhoomiApi = {
     adminPasscode?: string;
   }) =>
     apiRequest<{ token: string; user: AuthUser }>('/api/auth/bootstrap-admin', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      skipAuth: true,
-    }),
-
-  register: (payload: {
-    email: string;
-    fullName: string;
-    password: string;
-    role: 'officer' | 'reviewer';
-    department?: string;
-  }) =>
-    apiRequest<{ token: string; user: AuthUser }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
       skipAuth: true,

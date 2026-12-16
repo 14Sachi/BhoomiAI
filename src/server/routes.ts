@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import express, { type Router } from 'express';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import multer from 'multer';
 import { and, asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -44,6 +45,7 @@ import {
 } from '../types/bhoomi.ts';
 import {
   createSessionToken,
+  GoogleAuthError,
   hashPassword,
   requireAuth,
   requireRole,
@@ -68,14 +70,6 @@ const bootstrapAdminSchema = z.object({
   password: z.string().min(8).max(128),
   department: z.string().trim().min(2).max(120).optional(),
   adminPasscode: z.string().optional(),
-});
-
-const registerSchema = z.object({
-  email: z.string().email().max(160),
-  fullName: z.string().trim().min(2).max(120),
-  password: z.string().min(8).max(128),
-  role: z.enum(['officer', 'reviewer']).default('officer'),
-  department: z.string().trim().min(2).max(120).optional(),
 });
 
 const loginSchema = z.object({
@@ -118,6 +112,15 @@ const adminUpdateUserSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+const BOOTSTRAP_ADVISORY_LOCK_KEY = 26018001;
+
+function safeComparePasscode(provided: string | undefined, expected: string): boolean {
+  if (!provided) return false;
+  const providedDigest = crypto.createHash('sha256').update(provided).digest();
+  const expectedDigest = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
+
 function resolveConfinedPath(baseDir: string, filename: string): string | null {
   if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('..')) {
     return null;
@@ -132,6 +135,31 @@ function resolveConfinedPath(baseDir: string, filename: string): string | null {
 
 export function createApiRouter(): Router {
   const router = express.Router();
+
+  const apiGlobalRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many requests. Please try again later.' },
+  });
+
+  const loginRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipSuccessfulRequests: true,
+    keyGenerator: (req) => {
+      const ipKey = ipKeyGenerator(req.ip || req.socket.remoteAddress || 'unknown');
+      const body = req.body as Record<string, unknown> | undefined;
+      const emailKey = typeof body?.['email'] === 'string' ? body['email'].trim().toLowerCase() : '';
+      return `${ipKey}:${emailKey}`;
+    },
+    message: { error: 'Too many requests. Please try again later.' },
+  });
+
+  router.use(apiGlobalRateLimiter);
 
   // ---------------------------------------------------------------------------
   // 1. Health Check (live PostgreSQL connectivity check)
@@ -170,7 +198,9 @@ export function createApiRouter(): Router {
       res.json({
         hasUsers: totalUsers > 0,
         hasAdmin: totalAdmins > 0,
-        envAdminPasscodeConfigured: Boolean(process.env['BHOOMI_ADMIN_PASSCODE']?.trim()),
+        ...(totalUsers === 0
+          ? { envAdminPasscodeConfigured: Boolean(process.env['BHOOMI_ADMIN_PASSCODE']?.trim()) }
+          : {}),
       });
     } catch (error) {
       console.error('Auth status check failed:', error);
@@ -187,50 +217,75 @@ export function createApiRouter(): Router {
       return;
     }
 
-    try {
-      const envPasscode = process.env['BHOOMI_ADMIN_PASSCODE']?.trim();
-      const [{ totalAdmins }] = await db
-        .select({ totalAdmins: sql<number>`count(*)::int` })
-        .from(users)
-        .where(eq(users.role, 'administrator'));
+    const envPasscode = process.env['BHOOMI_ADMIN_PASSCODE']?.trim();
+    if (!envPasscode) {
+      res.status(403).json({
+        error:
+          'Administrator bootstrap is disabled because BHOOMI_ADMIN_PASSCODE is not configured on the server.',
+      });
+      return;
+    }
 
-      // Lock bootstrap once an administrator exists (unless server env passcode matches)
-      if (totalAdmins > 0) {
-        if (!envPasscode || parsed.data.adminPasscode !== envPasscode) {
-          res.status(403).json({
+    if (!safeComparePasscode(parsed.data.adminPasscode, envPasscode)) {
+      res.status(403).json({
+        error: 'Invalid server administrator passcode.',
+      });
+      return;
+    }
+
+    try {
+      const email = parsed.data.email.toLowerCase();
+      const passwordHash = await hashPassword(parsed.data.password);
+      const txResult = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${BOOTSTRAP_ADVISORY_LOCK_KEY})`);
+
+        const [{ totalAdmins }] = await tx
+          .select({ totalAdmins: sql<number>`count(*)::int` })
+          .from(users)
+          .where(eq(users.role, 'administrator'));
+
+        // Permanently lock bootstrap once an administrator exists (no passcode override)
+        if (totalAdmins > 0) {
+          return {
+            ok: false as const,
+            status: 403,
             error:
               'An administrator account is already provisioned. Please sign in or ask an administrator to create your account.',
-          });
-          return;
+          };
         }
-      } else if (envPasscode && parsed.data.adminPasscode !== envPasscode) {
-        res.status(403).json({
-          error: 'Invalid server administrator passcode.',
-        });
+
+        const existing = await tx.select().from(users).where(eq(users.email, email)).limit(1);
+        if (existing.length > 0) {
+          return {
+            ok: false as const,
+            status: 409,
+            error: 'An account with this email already exists.',
+          };
+        }
+
+        const [created] = await tx
+          .insert(users)
+          .values({
+            uid: `local_${crypto.randomUUID()}`,
+            email,
+            fullName: parsed.data.fullName,
+            role: 'administrator',
+            department: parsed.data.department || 'State Land Administration',
+            passwordHash,
+            authProvider: 'local',
+            isActive: true,
+          })
+          .returning();
+
+        return { ok: true as const, created };
+      });
+
+      if (!txResult.ok) {
+        res.status(txResult.status).json({ error: txResult.error });
         return;
       }
 
-      const email = parsed.data.email.toLowerCase();
-      const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
-      if (existing.length > 0) {
-        res.status(409).json({ error: 'An account with this email already exists.' });
-        return;
-      }
-
-      const [created] = await db
-        .insert(users)
-        .values({
-          uid: `local_${crypto.randomUUID()}`,
-          email,
-          fullName: parsed.data.fullName,
-          role: 'administrator',
-          department: parsed.data.department || 'State Land Administration',
-          passwordHash: hashPassword(parsed.data.password),
-          authProvider: 'local',
-          isActive: true,
-        })
-        .returning();
-
+      const { created } = txResult;
       const authUser = serializeUser(created);
       const token = createSessionToken({
         id: created.id,
@@ -265,60 +320,7 @@ export function createApiRouter(): Router {
     }
   });
 
-  router.post('/auth/register', async (req, res) => {
-    const parsed = registerSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        error: 'Please enter a valid name, email, role, and password (minimum 8 characters).',
-      });
-      return;
-    }
-
-    try {
-      const email = parsed.data.email.toLowerCase();
-      const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
-      if (existing.length > 0) {
-        res.status(409).json({ error: 'An account with this email already exists.' });
-        return;
-      }
-
-      const [created] = await db
-        .insert(users)
-        .values({
-          uid: `local_${crypto.randomUUID()}`,
-          email,
-          fullName: parsed.data.fullName,
-          role: parsed.data.role,
-          department: parsed.data.department || 'Revenue & Land Records',
-          passwordHash: hashPassword(parsed.data.password),
-          authProvider: 'local',
-          isActive: true,
-        })
-        .returning();
-
-      const token = createSessionToken({
-        id: created.id,
-        uid: created.uid,
-        role: created.role as UserRole,
-      });
-
-      await recordAuditLog({
-        actorUserId: created.id,
-        actorLabel: `${created.fullName} (${created.role})`,
-        action: 'user_registered',
-        entityType: 'user',
-        entityId: created.id,
-        details: { email: created.email, role: created.role },
-      });
-
-      res.status(201).json({ token, user: serializeUser(created) });
-    } catch (error) {
-      console.error('User registration failed:', error);
-      res.status(500).json({ error: 'Failed to register user account.' });
-    }
-  });
-
-  router.post('/auth/login', async (req, res) => {
+  router.post('/auth/login', loginRateLimiter, async (req, res) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Valid email and password are required.' });
@@ -328,25 +330,22 @@ export function createApiRouter(): Router {
     try {
       const email = parsed.data.email.toLowerCase();
       const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
-      if (rows.length === 0) {
+      const userRow = rows[0] ?? null;
+
+      // Always execute async scrypt verification so unknown emails and wrong passwords
+      // return the same error message with similar timing.
+      const passwordMatches = await verifyPassword(
+        parsed.data.password,
+        userRow ? userRow.passwordHash : null,
+      );
+
+      if (!userRow || !passwordMatches) {
         res.status(401).json({ error: 'Invalid email or password.' });
         return;
       }
 
-      const userRow = rows[0];
       if (!userRow.isActive) {
         res.status(403).json({ error: 'This account has been deactivated.' });
-        return;
-      }
-
-      const envAdminPasscode = process.env['BHOOMI_ADMIN_PASSCODE']?.trim();
-      const isEnvAdminOverride =
-        userRow.role === 'administrator' &&
-        Boolean(envAdminPasscode) &&
-        parsed.data.password === envAdminPasscode;
-
-      if (!isEnvAdminOverride && !verifyPassword(parsed.data.password, userRow.passwordHash)) {
-        res.status(401).json({ error: 'Invalid email or password.' });
         return;
       }
 
@@ -383,7 +382,11 @@ export function createApiRouter(): Router {
       const decoded = await adminAuth.verifyIdToken(idToken);
       const authUser = await upsertGoogleUser(decoded);
       if (!authUser.isActive) {
-        res.status(403).json({ error: 'Account is deactivated.' });
+        res.status(403).json({
+          error:
+            'Your account is pending administrator approval. Please contact an administrator to activate your access.',
+          code: 'PENDING_APPROVAL',
+        });
         return;
       }
 
@@ -408,7 +411,14 @@ export function createApiRouter(): Router {
 
       res.json({ user: authUser });
     } catch (error) {
-      console.error('Google auth verification failed:', error);
+      if (error instanceof GoogleAuthError) {
+        res.status(error.statusCode).json({ error: error.message, code: error.code });
+        return;
+      }
+      console.error(
+        'Google auth verification failed:',
+        error instanceof Error ? error.message : 'unknown',
+      );
       res.status(401).json({ error: 'Failed to verify Google Sign-In token.' });
     }
   });
@@ -1860,6 +1870,7 @@ export function createApiRouter(): Router {
           return;
         }
 
+        const passwordHash = await hashPassword(parsed.data.password);
         const [created] = await db
           .insert(users)
           .values({
@@ -1868,7 +1879,7 @@ export function createApiRouter(): Router {
             fullName: parsed.data.fullName,
             role: parsed.data.role,
             department: parsed.data.department,
-            passwordHash: hashPassword(parsed.data.password),
+            passwordHash,
             authProvider: 'local',
             isActive: true,
           })

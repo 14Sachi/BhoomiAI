@@ -1,20 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Shield, UserCheck, UserPlus } from 'lucide-react';
+import { Lock, Shield, UserCheck } from 'lucide-react';
 import { BhoomiLogo } from '../components/StatusText.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+import { ApiError } from '../services/api.ts';
 
-type AuthMode = 'login' | 'bootstrap' | 'register';
+type AuthMode = 'login' | 'bootstrap';
 
 export function AuthPage() {
-  const { authStatus, loginWithPassword, bootstrapAdmin, registerAccount, loginWithGoogle } =
-    useAuth();
+  const {
+    authStatus,
+    pendingApprovalMessage,
+    clearPendingApproval,
+    loginWithPassword,
+    bootstrapAdmin,
+    loginWithGoogle,
+  } = useAuth();
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [department, setDepartment] = useState('District Land Revenue Office');
-  const [role, setRole] = useState<'officer' | 'reviewer'>('officer');
   const [adminPasscode, setAdminPasscode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +34,7 @@ export function AuthPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    clearPendingApproval();
     setSubmitting(true);
     try {
       if (mode === 'bootstrap') {
@@ -37,14 +44,6 @@ export function AuthPage() {
           password,
           department,
           adminPasscode: adminPasscode || undefined,
-        });
-      } else if (mode === 'register') {
-        await registerAccount({
-          email,
-          fullName,
-          password,
-          role,
-          department,
         });
       } else {
         await loginWithPassword(email, password);
@@ -58,10 +57,14 @@ export function AuthPage() {
 
   const handleGoogleSignIn = async () => {
     setError(null);
+    clearPendingApproval();
     setSubmitting(true);
     try {
       await loginWithGoogle();
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'PENDING_APPROVAL') {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
@@ -128,22 +131,22 @@ export function AuthPage() {
             <BhoomiLogo />
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#F1F5F3] rounded-md mb-6">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setError(null);
-              }}
-              className={`flex-1 py-2 px-3 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                mode === 'login'
-                  ? 'bg-white text-[#0F1D2B] shadow-xs'
-                  : 'text-[#4B5B6B] hover:text-[#0F1D2B]'
-              }`}
-            >
-              Sign In
-            </button>
-            {(!authStatus || !authStatus.hasAdmin) && (
+          {(!authStatus || !authStatus.hasAdmin) && (
+            <div className="flex items-center gap-1 p-1 bg-[#F1F5F3] rounded-md mb-6">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError(null);
+                }}
+                className={`flex-1 py-2 px-3 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  mode === 'login'
+                    ? 'bg-white text-[#0F1D2B] shadow-xs'
+                    : 'text-[#4B5B6B] hover:text-[#0F1D2B]'
+                }`}
+              >
+                Sign In
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -158,37 +161,29 @@ export function AuthPage() {
               >
                 Admin Setup
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setMode('register');
-                setError(null);
-              }}
-              className={`flex-1 py-2 px-3 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                mode === 'register'
-                  ? 'bg-white text-[#0F1D2B] shadow-xs'
-                  : 'text-[#4B5B6B] hover:text-[#0F1D2B]'
-              }`}
-            >
-              Officer Access
-            </button>
-          </div>
+            </div>
+          )}
 
           <h2 className="text-xl font-bold text-[#0F1D2B]">
             {mode === 'bootstrap'
               ? 'First-Run Administrator Setup'
-              : mode === 'register'
-                ? 'Create Officer / Reviewer Account'
-                : 'Authorized Officer Sign In'}
+              : 'Authorized Officer Sign In'}
           </h2>
           <p className="mt-1.5 text-sm text-[#5A6A79]">
             {mode === 'bootstrap'
               ? 'Claim the initial Administrator account to initialize the workspace and process the starter bilingual sample records.'
-              : mode === 'register'
-                ? 'Provision a password-protected Land Record Officer or Reviewer account.'
-                : 'Sign in with your department credentials or verified Google account.'}
+              : 'Sign in with your department credentials or verified Google account.'}
           </p>
+
+          {pendingApprovalMessage && (
+            <div
+              role="status"
+              className="mt-4 p-3.5 rounded-md bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] space-y-1"
+            >
+              <p className="font-semibold text-[#78350F]">Account Pending Administrator Approval</p>
+              <p>{pendingApprovalMessage}</p>
+            </div>
+          )}
 
           {error && (
             <div
@@ -200,7 +195,7 @@ export function AuthPage() {
           )}
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-            {(mode === 'bootstrap' || mode === 'register') && (
+            {mode === 'bootstrap' && (
               <div>
                 <label
                   htmlFor="auth-fullname"
@@ -257,27 +252,7 @@ export function AuthPage() {
               />
             </div>
 
-            {mode === 'register' && (
-              <div>
-                <label
-                  htmlFor="auth-role"
-                  className="block text-xs font-medium text-[#334155] mb-1"
-                >
-                  Assigned Role
-                </label>
-                <select
-                  id="auth-role"
-                  value={role}
-                  onChange={(e) => setRole(e.target.value as 'officer' | 'reviewer')}
-                  className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] focus:border-[#14533C]"
-                >
-                  <option value="officer">Land Record Officer</option>
-                  <option value="reviewer">Reviewer</option>
-                </select>
-              </div>
-            )}
-
-            {(mode === 'bootstrap' || mode === 'register') && (
+            {mode === 'bootstrap' && (
               <div>
                 <label
                   htmlFor="auth-department"
@@ -324,11 +299,6 @@ export function AuthPage() {
                 <>
                   <UserCheck className="w-4 h-4" />
                   <span>{submitting ? 'Setting Up Workspace...' : 'Create Administrator & Initialize'}</span>
-                </>
-              ) : mode === 'register' ? (
-                <>
-                  <UserPlus className="w-4 h-4" />
-                  <span>{submitting ? 'Creating Account...' : 'Create Account'}</span>
                 </>
               ) : (
                 <>

@@ -169,7 +169,14 @@ export function SettingsPage() {
       await bhoomiApi.updateUser(target.id, changes);
       const usersRes = await bhoomiApi.getUsers();
       setUsersList(usersRes.users);
-      setFeedback({ type: 'success', message: `Updated access policy for ${target.fullName}.` });
+      const approvedPending =
+        changes.isActive === true && !target.isActive && target.authProvider === 'google';
+      setFeedback({
+        type: 'success',
+        message: approvedPending
+          ? `Approved access for ${target.fullName}.`
+          : `Updated access policy for ${target.fullName}.`,
+      });
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -641,16 +648,30 @@ export function SettingsPage() {
                       {formatDateTime(u.createdAt)}
                     </td>
                     <td className="py-2.5 px-3 text-right">
-                      <button
-                        type="button"
-                        disabled={u.id === user?.id}
-                        onClick={() => handleToggleUser(u, { isActive: !u.isActive })}
-                        className={`text-xs font-medium hover:underline disabled:opacity-40 ${
-                          u.isActive ? 'text-[#15803D]' : 'text-[#B91C1C]'
-                        }`}
-                      >
-                        {u.isActive ? 'Active (Deactivate)' : 'Inactive (Activate)'}
-                      </button>
+                      {!u.isActive && u.authProvider === 'google' ? (
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <span className="text-xs font-medium text-[#B45309]">Pending Approval</span>
+                          <button
+                            type="button"
+                            disabled={u.id === user?.id}
+                            onClick={() => handleToggleUser(u, { isActive: true })}
+                            className="px-2.5 py-1 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded transition-colors disabled:opacity-40 whitespace-nowrap"
+                          >
+                            Approve
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={u.id === user?.id}
+                          onClick={() => handleToggleUser(u, { isActive: !u.isActive })}
+                          className={`text-xs font-medium hover:underline disabled:opacity-40 ${
+                            u.isActive ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                          }`}
+                        >
+                          {u.isActive ? 'Active (Deactivate)' : 'Inactive (Activate)'}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

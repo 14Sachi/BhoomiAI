@@ -1,0 +1,687 @@
+import 'dotenv/config';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import test, { after, before, mock } from 'node:test';
+import express from 'express';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { db, pool } from '../db/index.ts';
+import { auditLogs, documents, landRecords, users } from '../db/schema.ts';
+import { adminAuth } from '../lib/firebase-admin.ts';
+import { ORIGINALS_DIR, PROCESSED_DIR } from '../pipeline/orchestrator.ts';
+import { createHelmetMiddleware } from '../../server.ts';
+import {
+  createSessionToken,
+  GoogleAuthError,
+  hashPassword,
+  upsertGoogleUser,
+} from './authService.ts';
+import { createApiRouter } from './routes.ts';
+import {
+  FIXTURES_DIR,
+  processSampleDocumentBatch,
+  SAMPLE_DOCUMENTS,
+} from './sampleBatch.ts';
+
+let server: http.Server;
+let baseUrl = '';
+const createdUserIds: number[] = [];
+
+const runTag = crypto.randomBytes(4).toString('hex');
+const bootstrapEmailA = `test-bootstrap-a-${runTag}@bhoomi.test`;
+const bootstrapEmailB = `test-bootstrap-b-${runTag}@bhoomi.test`;
+const bootstrapEmailAfter = `test-bootstrap-after-${runTag}@bhoomi.test`;
+const googleFirstEmail = `test-google-first-${runTag}@bhoomi.test`;
+const officerSeedEmail = `test-officer-seed-${runTag}@bhoomi.test`;
+const createdOfficerEmail = `test-created-officer-${runTag}@bhoomi.test`;
+const createdReviewerEmail = `test-created-reviewer-${runTag}@bhoomi.test`;
+const nonAdminTargetEmail = `test-denied-${runTag}@bhoomi.test`;
+
+let adminEmail = '';
+let adminToken = '';
+let officerToken = '';
+
+before(async () => {
+  const app = express();
+  app.use(createHelmetMiddleware(false));
+  app.use(express.json());
+  app.use('/api', createApiRouter());
+
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, '127.0.0.1', () => {
+      const addr = server.address() as AddressInfo;
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+      resolve();
+    });
+  });
+
+  const [officerRow] = await db
+    .insert(users)
+    .values({
+      uid: `local_test_officer_${runTag}`,
+      email: officerSeedEmail,
+      fullName: 'Test Officer',
+      role: 'officer',
+      department: 'District Revenue Office',
+      passwordHash: await hashPassword('OfficerPass123!'),
+      authProvider: 'local',
+      isActive: true,
+    })
+    .returning();
+  createdUserIds.push(officerRow.id);
+  officerToken = createSessionToken({
+    id: officerRow.id,
+    uid: officerRow.uid,
+    role: 'officer',
+  });
+});
+
+after(async () => {
+  try {
+    if (createdUserIds.length > 0) {
+      await db.delete(auditLogs).where(inArray(auditLogs.actorUserId, createdUserIds));
+      await db.delete(auditLogs).where(inArray(auditLogs.entityId, createdUserIds));
+      await db.delete(users).where(inArray(users.id, createdUserIds));
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await pool.end();
+  }
+});
+
+test('upsertGoogleUser creates new verified Google users as inactive non-privileged accounts', async () => {
+  const created = await upsertGoogleUser({
+    uid: `google_uid_${runTag}`,
+    email: googleFirstEmail,
+    email_verified: true,
+    name: 'First Google Visitor',
+  });
+  createdUserIds.push(created.id);
+  assert.notEqual(created.role, 'administrator');
+  assert.equal(created.role, 'reviewer');
+  assert.equal(created.isActive, false);
+});
+
+test('bootstrap fails with 403 when BHOOMI_ADMIN_PASSCODE is unset or omitted/wrong', async () => {
+  const prevPasscode = process.env['BHOOMI_ADMIN_PASSCODE'];
+
+  try {
+    // 1. Unset BHOOMI_ADMIN_PASSCODE -> 403
+    delete process.env['BHOOMI_ADMIN_PASSCODE'];
+    const unsetRes = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: bootstrapEmailA,
+        fullName: 'Bootstrap Attempt Unset',
+        password: 'AdminPass123!',
+      }),
+    });
+    assert.equal(unsetRes.status, 403);
+
+    // 2. Configured passcode but request omits adminPasscode -> 403
+    process.env['BHOOMI_ADMIN_PASSCODE'] = `BootstrapSecret-${runTag}!`;
+    const missingRes = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: bootstrapEmailA,
+        fullName: 'Bootstrap Attempt Missing',
+        password: 'AdminPass123!',
+      }),
+    });
+    assert.equal(missingRes.status, 403);
+
+    // 3. Configured passcode but request sends wrong adminPasscode -> 403
+    const wrongRes = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: bootstrapEmailA,
+        fullName: 'Bootstrap Attempt Wrong',
+        password: 'AdminPass123!',
+        adminPasscode: 'wrong-passcode',
+      }),
+    });
+    assert.equal(wrongRes.status, 403);
+  } finally {
+    if (prevPasscode === undefined) {
+      delete process.env['BHOOMI_ADMIN_PASSCODE'];
+    } else {
+      process.env['BHOOMI_ADMIN_PASSCODE'] = prevPasscode;
+    }
+  }
+});
+
+test('two concurrent bootstrap requests create exactly one admin and subsequent bootstrap returns 403 even with valid passcode', async () => {
+  const prevPasscode = process.env['BHOOMI_ADMIN_PASSCODE'];
+  const validPasscode = `BootstrapConcurrent-${runTag}!`;
+  process.env['BHOOMI_ADMIN_PASSCODE'] = validPasscode;
+
+  try {
+    const [{ existingAdmins }] = await db
+      .select({ existingAdmins: sql<number>`count(*)::int` })
+      .from(users)
+      .where(eq(users.role, 'administrator'));
+    assert.equal(existingAdmins, 0, 'Precondition: zero administrators before bootstrap race test');
+
+    const [resA, resB] = await Promise.all([
+      fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: bootstrapEmailA,
+          fullName: 'Concurrent Admin A',
+          password: 'AdminPass123!',
+          adminPasscode: validPasscode,
+        }),
+      }),
+      fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: bootstrapEmailB,
+          fullName: 'Concurrent Admin B',
+          password: 'AdminPass123!',
+          adminPasscode: validPasscode,
+        }),
+      }),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [201, 403]);
+
+    const winnerRes = resA.status === 201 ? resA : resB;
+    const winnerBody = (await winnerRes.json()) as {
+      token: string;
+      user: { id: number; email: string; role: string };
+    };
+    createdUserIds.push(winnerBody.user.id);
+    adminEmail = winnerBody.user.email;
+    adminToken = winnerBody.token;
+    assert.equal(winnerBody.user.role, 'administrator');
+
+    const [{ adminCountAfter }] = await db
+      .select({ adminCountAfter: sql<number>`count(*)::int` })
+      .from(users)
+      .where(eq(users.role, 'administrator'));
+    assert.equal(adminCountAfter, 1);
+
+    // Subsequent bootstrap after an administrator exists MUST return 403 even with valid passcode
+    const afterRes = await fetch(`${baseUrl}/api/auth/bootstrap-admin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: bootstrapEmailAfter,
+        fullName: 'Second Admin Attempt',
+        password: 'AdminPass123!',
+        adminPasscode: validPasscode,
+      }),
+    });
+    assert.equal(afterRes.status, 403);
+  } finally {
+    if (prevPasscode === undefined) {
+      delete process.env['BHOOMI_ADMIN_PASSCODE'];
+    } else {
+      process.env['BHOOMI_ADMIN_PASSCODE'] = prevPasscode;
+    }
+  }
+});
+
+test('unauthenticated POST /api/auth/register returns 404', async () => {
+  const res = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: `public-signup-${runTag}@bhoomi.test`,
+      fullName: 'Public Caller',
+      password: 'Password123!',
+      role: 'officer',
+    }),
+  });
+
+  assert.equal(res.status, 404);
+});
+
+test('non-admin calling POST /api/users returns 403', async () => {
+  const res = await fetch(`${baseUrl}/api/users`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${officerToken}`,
+    },
+    body: JSON.stringify({
+      email: nonAdminTargetEmail,
+      fullName: 'Unauthorized Provision',
+      password: 'Password123!',
+      role: 'officer',
+      department: 'Revenue Office',
+    }),
+  });
+
+  assert.equal(res.status, 403);
+});
+
+test('administrator can create officer and reviewer accounts via POST /api/users and created accounts can sign in', async () => {
+  const officerRes = await fetch(`${baseUrl}/api/users`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({
+      email: createdOfficerEmail,
+      fullName: 'Provisioned Officer',
+      password: 'OfficerUser123!',
+      role: 'officer',
+      department: 'Tehsil Office Pune',
+    }),
+  });
+  assert.equal(officerRes.status, 201);
+  const officerBody = (await officerRes.json()) as {
+    user: { id: number; email: string; role: string };
+  };
+  createdUserIds.push(officerBody.user.id);
+  assert.equal(officerBody.user.email, createdOfficerEmail);
+  assert.equal(officerBody.user.role, 'officer');
+
+  const reviewerRes = await fetch(`${baseUrl}/api/users`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({
+      email: createdReviewerEmail,
+      fullName: 'Provisioned Reviewer',
+      password: 'ReviewerUser123!',
+      role: 'reviewer',
+      department: 'Land Audit Desk',
+    }),
+  });
+  assert.equal(reviewerRes.status, 201);
+  const reviewerBody = (await reviewerRes.json()) as {
+    user: { id: number; email: string; role: string };
+  };
+  createdUserIds.push(reviewerBody.user.id);
+  assert.equal(reviewerBody.user.email, createdReviewerEmail);
+  assert.equal(reviewerBody.user.role, 'reviewer');
+
+  const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: createdOfficerEmail,
+      password: 'OfficerUser123!',
+    }),
+  });
+  assert.equal(loginRes.status, 200);
+  const loginBody = (await loginRes.json()) as { token: string; user: { role: string } };
+  assert.ok(loginBody.token.startsWith('bhoomi.'));
+  assert.equal(loginBody.user.role, 'officer');
+});
+
+test('logging in as an administrator with BHOOMI_ADMIN_PASSCODE as password returns 401 while real password still succeeds', async () => {
+  const prevPasscode = process.env['BHOOMI_ADMIN_PASSCODE'];
+  const testPasscode = `PasscodeOverride-${runTag}!`;
+  process.env['BHOOMI_ADMIN_PASSCODE'] = testPasscode;
+
+  try {
+    const passcodeLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: adminEmail,
+        password: testPasscode,
+      }),
+    });
+    assert.equal(passcodeLoginRes.status, 401);
+
+    const realLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: adminEmail,
+        password: 'AdminPass123!',
+      }),
+    });
+    assert.equal(realLoginRes.status, 200);
+    const realLoginBody = (await realLoginRes.json()) as { token: string; user: { role: string } };
+    assert.ok(realLoginBody.token.startsWith('bhoomi.'));
+    assert.equal(realLoginBody.user.role, 'administrator');
+
+    const statusRes = await fetch(`${baseUrl}/api/auth/status`);
+    assert.equal(statusRes.status, 200);
+    const statusBody = (await statusRes.json()) as Record<string, unknown>;
+    assert.equal(statusBody['hasUsers'], true);
+    assert.equal(statusBody['hasAdmin'], true);
+    assert.equal('envAdminPasscodeConfigured' in statusBody, false);
+  } finally {
+    if (prevPasscode === undefined) {
+      delete process.env['BHOOMI_ADMIN_PASSCODE'];
+    } else {
+      process.env['BHOOMI_ADMIN_PASSCODE'] = prevPasscode;
+    }
+  }
+});
+
+test('HTTP responses include Content-Security-Policy and X-Content-Type-Options headers', async () => {
+  const res = await fetch(`${baseUrl}/api/health`);
+  assert.equal(res.status, 200);
+  const csp = res.headers.get('content-security-policy');
+  const xcto = res.headers.get('x-content-type-options');
+  assert.ok(csp && csp.includes("default-src 'self'"), `Expected CSP header, got ${csp}`);
+  assert.ok(csp.includes('https://fonts.googleapis.com'), 'CSP must allow Google Fonts styles');
+  assert.ok(csp.includes('https://fonts.gstatic.com'), 'CSP must allow Google Fonts font files');
+  assert.ok(csp.includes('https://apis.google.com'), 'CSP must allow Firebase Auth popup scripts');
+  assert.equal(xcto, 'nosniff');
+});
+
+test('unknown email and wrong password return identical error and execute async scrypt, and 6th failed login returns 429', async () => {
+  const unknownEmail = `unknown-${runTag}@bhoomi.test`;
+
+  const tUnknownStart = performance.now();
+  const unknownRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: unknownEmail, password: 'WrongPassword1!' }),
+  });
+  const unknownMs = performance.now() - tUnknownStart;
+  assert.equal(unknownRes.status, 401);
+  const unknownBody = (await unknownRes.json()) as { error: string };
+
+  const tWrongStart = performance.now();
+  const wrongPwRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: officerSeedEmail, password: 'WrongPassword1!' }),
+  });
+  const wrongPwMs = performance.now() - tWrongStart;
+  assert.equal(wrongPwRes.status, 401);
+  const wrongPwBody = (await wrongPwRes.json()) as { error: string };
+
+  assert.equal(unknownBody.error, wrongPwBody.error);
+  // Both paths must perform real async scrypt work (not an instant sub-millisecond short-circuit)
+  assert.ok(unknownMs >= 10, `Expected unknown-email scrypt work (>=10ms), got ${unknownMs.toFixed(1)}ms`);
+  assert.ok(wrongPwMs >= 10, `Expected wrong-password scrypt work (>=10ms), got ${wrongPwMs.toFixed(1)}ms`);
+
+  // Exhaust remaining 4 failed attempts for officerSeedEmail (attempt 1 was above -> attempts 2..5 return 401)
+  for (let i = 2; i <= 5; i++) {
+    const attemptRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: officerSeedEmail, password: `WrongPassword${i}!` }),
+    });
+    assert.equal(attemptRes.status, 401, `Attempt ${i} should return 401`);
+  }
+
+  // 6th failed attempt in the 15-minute window must return 429 with a generic message
+  const sixthRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: officerSeedEmail, password: 'WrongPassword6!' }),
+  });
+  assert.equal(sixthRes.status, 429);
+  const sixthBody = (await sixthRes.json()) as { error: string };
+  assert.equal(sixthBody.error, 'Too many requests. Please try again later.');
+
+  // Per IP+email isolation: a different email from the same IP is not blocked by officerSeedEmail's lockout
+  const otherEmailRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: createdOfficerEmail, password: 'OfficerUser123!' }),
+  });
+  assert.equal(otherEmailRes.status, 200);
+});
+
+test('unverified-email Google tokens are rejected by upsertGoogleUser, POST /api/auth/google, and protected routes', async () => {
+  const unverifiedEmail = `unverified-google-${runTag}@bhoomi.test`;
+
+  await assert.rejects(
+    () =>
+      upsertGoogleUser({
+        uid: `google_unverified_false_${runTag}`,
+        email: unverifiedEmail,
+        email_verified: false,
+        name: 'Unverified User',
+      }),
+    (err: unknown) =>
+      err instanceof GoogleAuthError &&
+      err.statusCode === 403 &&
+      err.code === 'EMAIL_NOT_VERIFIED',
+  );
+
+  await assert.rejects(
+    () =>
+      upsertGoogleUser({
+        uid: `google_unverified_missing_${runTag}`,
+        email: unverifiedEmail,
+        name: 'Missing Verification Claim',
+      }),
+    (err: unknown) =>
+      err instanceof GoogleAuthError &&
+      err.statusCode === 403 &&
+      err.code === 'EMAIL_NOT_VERIFIED',
+  );
+
+  mock.method(adminAuth, 'verifyIdToken', async () => ({
+    uid: `google_unverified_http_${runTag}`,
+    email: unverifiedEmail,
+    email_verified: false,
+    name: 'Unverified HTTP Caller',
+  }));
+
+  try {
+    const authRes = await fetch(`${baseUrl}/api/auth/google`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fake-firebase-token-unverified' },
+    });
+    assert.equal(authRes.status, 403);
+    const authBody = (await authRes.json()) as { code?: string };
+    assert.equal(authBody.code, 'EMAIL_NOT_VERIFIED');
+
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: 'Bearer fake-firebase-token-unverified' },
+    });
+    assert.equal(meRes.status, 403);
+
+    const rows = await db.select().from(users).where(eq(users.email, unverifiedEmail));
+    assert.equal(rows.length, 0, 'Unverified Google token must not create a user row');
+  } finally {
+    mock.restoreAll();
+  }
+});
+
+test('Google login cannot auto-link or take over an existing local account and returns 409', async () => {
+  const [beforeLocal] = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, officerSeedEmail))
+    .limit(1);
+  assert.ok(beforeLocal, 'Seeded local officer account must exist');
+  assert.equal(beforeLocal.authProvider, 'local');
+
+  mock.method(adminAuth, 'verifyIdToken', async () => ({
+    uid: `google_takeover_uid_${runTag}`,
+    email: officerSeedEmail,
+    email_verified: true,
+    name: 'Attempted Google Takeover',
+  }));
+
+  try {
+    const authRes = await fetch(`${baseUrl}/api/auth/google`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fake-firebase-token-conflict' },
+    });
+    assert.equal(authRes.status, 409);
+    const authBody = (await authRes.json()) as { error: string; code?: string };
+    assert.equal(authBody.code, 'ACCOUNT_LINK_CONFLICT');
+    assert.match(authBody.error, /administrator/i);
+
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: 'Bearer fake-firebase-token-conflict' },
+    });
+    assert.equal(meRes.status, 409);
+
+    const [afterLocal] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, beforeLocal.id))
+      .limit(1);
+    assert.equal(afterLocal.uid, beforeLocal.uid);
+    assert.equal(afterLocal.authProvider, 'local');
+    assert.equal(afterLocal.passwordHash, beforeLocal.passwordHash);
+    assert.equal(afterLocal.role, beforeLocal.role);
+  } finally {
+    mock.restoreAll();
+  }
+});
+
+test('new Google user is pending approval and blocked from protected routes until an administrator approves them', async () => {
+  const pendingEmail = `google-pending-${runTag}@bhoomi.test`;
+  const pendingUid = `google_pending_uid_${runTag}`;
+
+  mock.method(adminAuth, 'verifyIdToken', async () => ({
+    uid: pendingUid,
+    email: pendingEmail,
+    email_verified: true,
+    name: 'Pending Google Reviewer',
+  }));
+
+  try {
+    // 1. Initial Google sign-in creates inactive non-privileged user and returns 403 PENDING_APPROVAL
+    const initialSignIn = await fetch(`${baseUrl}/api/auth/google`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fake-firebase-token-pending' },
+    });
+    assert.equal(initialSignIn.status, 403);
+    const initialBody = (await initialSignIn.json()) as { error: string; code?: string };
+    assert.equal(initialBody.code, 'PENDING_APPROVAL');
+
+    const [pendingRow] = await db
+      .select()
+      .from(users)
+      .where(eq(users.uid, pendingUid))
+      .limit(1);
+    assert.ok(pendingRow, 'Pending Google user row should be created');
+    createdUserIds.push(pendingRow.id);
+    assert.equal(pendingRow.isActive, false);
+    assert.equal(pendingRow.authProvider, 'google');
+    assert.notEqual(pendingRow.role, 'administrator');
+
+    // 2. While pending approval, protected routes MUST reject the user with 403
+    const meBlocked = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: 'Bearer fake-firebase-token-pending' },
+    });
+    assert.equal(meBlocked.status, 403);
+
+    const dashboardBlocked = await fetch(`${baseUrl}/api/dashboard`, {
+      headers: { Authorization: 'Bearer fake-firebase-token-pending' },
+    });
+    assert.equal(dashboardBlocked.status, 403);
+
+    // 3. Administrator approves the pending Google account in Settings (PATCH /api/users/:id)
+    const approveRes = await fetch(`${baseUrl}/api/users/${pendingRow.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ isActive: true }),
+    });
+    assert.equal(approveRes.status, 200);
+    const approveBody = (await approveRes.json()) as { user: { isActive: boolean } };
+    assert.equal(approveBody.user.isActive, true);
+
+    // 4. After administrator approval, Google sign-in and protected routes succeed
+    const approvedSignIn = await fetch(`${baseUrl}/api/auth/google`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fake-firebase-token-pending' },
+    });
+    assert.equal(approvedSignIn.status, 200);
+
+    const meAllowed = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: 'Bearer fake-firebase-token-pending' },
+    });
+    assert.equal(meAllowed.status, 200);
+
+    const dashboardAllowed = await fetch(`${baseUrl}/api/dashboard`, {
+      headers: { Authorization: 'Bearer fake-firebase-token-pending' },
+    });
+    assert.equal(dashboardAllowed.status, 200);
+  } finally {
+    mock.restoreAll();
+  }
+});
+
+test('synthetic fixtures contain no Aadhaar/PAN patterns and processSampleDocumentBatch succeeds end-to-end', async () => {
+  const piiPattern = /[0-9]{4} ?[0-9]{4} ?[0-9]{4}|[A-Z]{5}[0-9]{4}[A-Z]/;
+
+  for (const sample of SAMPLE_DOCUMENTS) {
+    const content = await fs.readFile(path.join(FIXTURES_DIR, sample.fixtureFile), 'utf-8');
+    assert.equal(
+      piiPattern.test(content),
+      false,
+      `Fixture ${sample.fixtureFile} must not match Aadhaar/PAN patterns`,
+    );
+  }
+
+  const prevGeminiKey = process.env['GEMINI_API_KEY'];
+  delete process.env['GEMINI_API_KEY'];
+
+  let docIds: number[] = [];
+  let recordIds: number[] = [];
+
+  try {
+    const batchResults = await processSampleDocumentBatch({
+      userId: null,
+      actorLabel: `Synthetic Batch Test (${runTag})`,
+    });
+
+    docIds = batchResults.map((r) => r.documentId);
+    recordIds = batchResults
+      .map((r) => r.landRecordId)
+      .filter((id): id is number => typeof id === 'number');
+
+    assert.equal(batchResults.length, SAMPLE_DOCUMENTS.length);
+    for (const item of batchResults) {
+      assert.ok(item.documentId > 0, `Expected documentId for ${item.filename}`);
+      assert.ok(item.landRecordId && item.landRecordId > 0, `Expected landRecordId for ${item.filename}`);
+      assert.notEqual(item.status, 'failed', `Sample ${item.filename} should not fail processing`);
+    }
+
+    const storedRecords = await db
+      .select()
+      .from(landRecords)
+      .where(inArray(landRecords.id, recordIds));
+    const ownerNames = storedRecords.map((r) => r.ownerName).filter(Boolean);
+    assert.ok(ownerNames.includes('Demo Holder Alpha'), 'Expected synthetic English owner extracted');
+    assert.ok(ownerNames.includes('Demo Holder Gamma'), 'Expected synthetic scanned PNG owner extracted');
+  } finally {
+    if (prevGeminiKey === undefined) {
+      delete process.env['GEMINI_API_KEY'];
+    } else {
+      process.env['GEMINI_API_KEY'] = prevGeminiKey;
+    }
+    if (docIds.length > 0) {
+      const storedDocs = await db
+        .select()
+        .from(documents)
+        .where(inArray(documents.id, docIds));
+      for (const d of storedDocs) {
+        await fs.unlink(path.join(ORIGINALS_DIR, d.storedFilename)).catch(() => {});
+        if (d.processedFilename) {
+          await fs.unlink(path.join(PROCESSED_DIR, d.processedFilename)).catch(() => {});
+        }
+      }
+      await db.delete(auditLogs).where(inArray(auditLogs.entityId, [...docIds, ...recordIds]));
+      await db.delete(documents).where(inArray(documents.id, docIds));
+    }
+  }
+});
+
+
+

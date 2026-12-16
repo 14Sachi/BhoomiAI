@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import type { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
@@ -6,8 +7,32 @@ import { users } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import type { AuthUser, UserRole } from '../types/bhoomi.ts';
 
-const INITIAL_ADMIN_EMAIL = 'gogulwarsachi@gmail.com';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const SCRYPT_KEYLEN = 64;
+const DUMMY_SCRYPT_SALT = 'bhoomi-dummy-scrypt-salt-constant';
+
+export type GoogleAuthErrorCode =
+  | 'EMAIL_NOT_VERIFIED'
+  | 'ACCOUNT_LINK_CONFLICT'
+  | 'PENDING_APPROVAL';
+
+export class GoogleAuthError extends Error {
+  statusCode: number;
+  code: GoogleAuthErrorCode;
+
+  constructor(statusCode: number, code: GoogleAuthErrorCode, message: string) {
+    super(message);
+    this.name = 'GoogleAuthError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+const scryptAsync = promisify(crypto.scrypt) as (
+  password: crypto.BinaryLike,
+  salt: crypto.BinaryLike,
+  keylen: number,
+) => Promise<Buffer>;
 
 // Session signing key kept exclusively in server memory / env (never exposed to clients)
 const SESSION_SIGNING_KEY =
@@ -15,18 +40,24 @@ const SESSION_SIGNING_KEY =
     ? process.env['SESSION_SECRET']
     : crypto.randomBytes(32).toString('hex');
 
-export function hashPassword(plainPassword: string): string {
+export async function hashPassword(plainPassword: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(plainPassword, salt, 64).toString('hex');
+  const derived = (await scryptAsync(plainPassword, salt, SCRYPT_KEYLEN)).toString('hex');
   return `scrypt$${salt}$${derived}`;
 }
 
-export function verifyPassword(plainPassword: string, storedHash: string | null): boolean {
-  if (!storedHash || !storedHash.startsWith('scrypt$')) return false;
-  const parts = storedHash.split('$');
-  if (parts.length !== 3) return false;
+export async function verifyPassword(
+  plainPassword: string,
+  storedHash: string | null,
+): Promise<boolean> {
+  const parts = storedHash?.startsWith('scrypt$') ? storedHash.split('$') : null;
+  if (!parts || parts.length !== 3 || !parts[1] || !parts[2]) {
+    // Perform dummy scrypt work to equalize timing for unknown emails or passwordless accounts
+    await scryptAsync(plainPassword, DUMMY_SCRYPT_SALT, SCRYPT_KEYLEN);
+    return false;
+  }
   const [, salt, hexDigest] = parts;
-  const derived = crypto.scryptSync(plainPassword, salt, 64);
+  const derived = await scryptAsync(plainPassword, salt, SCRYPT_KEYLEN);
   const expected = Buffer.from(hexDigest, 'hex');
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
@@ -97,13 +128,32 @@ export function serializeUser(row: typeof users.$inferSelect): AuthUser {
 export async function upsertGoogleUser(decoded: {
   uid: string;
   email?: string;
+  email_verified?: boolean;
   name?: string;
 }): Promise<AuthUser> {
-  const email = (decoded.email || `${decoded.uid}@bhoomi.local`).toLowerCase();
-  const fullName = decoded.name || email.split('@')[0];
+  if (decoded.email_verified !== true || !decoded.email || !decoded.email.trim()) {
+    throw new GoogleAuthError(
+      403,
+      'EMAIL_NOT_VERIFIED',
+      'Google sign-in requires a verified email address.',
+    );
+  }
+
+  const email = decoded.email.trim().toLowerCase();
+  const fullName = decoded.name?.trim() || email.split('@')[0];
 
   const existingByUid = await db.select().from(users).where(eq(users.uid, decoded.uid)).limit(1);
   if (existingByUid.length > 0) {
+    if (existingByUid[0].email !== email) {
+      const emailOwner = await db.select().from(users).where(eq(users.email, email)).limit(1);
+      if (emailOwner.length > 0 && emailOwner[0].id !== existingByUid[0].id) {
+        throw new GoogleAuthError(
+          409,
+          'ACCOUNT_LINK_CONFLICT',
+          'An account with this email already exists. Ask an administrator to link or manage your access.',
+        );
+      }
+    }
     const [updated] = await db
       .update(users)
       .set({ email, fullName, updatedAt: new Date() })
@@ -112,38 +162,48 @@ export async function upsertGoogleUser(decoded: {
     return serializeUser(updated);
   }
 
+  // Never auto-link a Google identity to an existing account by email
   const existingByEmail = await db.select().from(users).where(eq(users.email, email)).limit(1);
   if (existingByEmail.length > 0) {
-    const [updated] = await db
-      .update(users)
-      .set({ uid: decoded.uid, fullName, authProvider: 'google', updatedAt: new Date() })
-      .where(eq(users.id, existingByEmail[0].id))
-      .returning();
-    return serializeUser(updated);
+    throw new GoogleAuthError(
+      409,
+      'ACCOUNT_LINK_CONFLICT',
+      'An account with this email already exists. Ask an administrator to link or manage your access.',
+    );
   }
 
-  const anyUsers = await db.select({ id: users.id }).from(users).limit(1);
-  const role: UserRole =
-    email === INITIAL_ADMIN_EMAIL || anyUsers.length === 0 ? 'administrator' : 'officer';
+  // New Google accounts always start inactive (pending admin approval) with a non-privileged role
+  try {
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid: decoded.uid,
+        email,
+        fullName,
+        role: 'reviewer',
+        department: 'Pending Assignment',
+        authProvider: 'google',
+        isActive: false,
+      })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: { fullName, updatedAt: new Date() },
+      })
+      .returning();
 
-  const [created] = await db
-    .insert(users)
-    .values({
-      uid: decoded.uid,
-      email,
-      fullName,
-      role,
-      department: role === 'administrator' ? 'State Land Administration' : 'Revenue & Land Records',
-      authProvider: 'google',
-      isActive: true,
-    })
-    .onConflictDoUpdate({
-      target: users.uid,
-      set: { email, fullName, updatedAt: new Date() },
-    })
-    .returning();
-
-  return serializeUser(created);
+    return serializeUser(created);
+  } catch (err) {
+    const pgCode = (err as { code?: string; cause?: { code?: string } })?.code
+      ?? (err as { cause?: { code?: string } })?.cause?.code;
+    if (pgCode === '23505') {
+      throw new GoogleAuthError(
+        409,
+        'ACCOUNT_LINK_CONFLICT',
+        'An account with this email already exists. Ask an administrator to link or manage your access.',
+      );
+    }
+    throw err;
+  }
 }
 
 export interface AuthRequest extends Request {
@@ -189,13 +249,20 @@ export async function requireAuth(
     const decoded = await adminAuth.verifyIdToken(token);
     const syncedUser = await upsertGoogleUser(decoded);
     if (!syncedUser.isActive) {
-      res.status(403).json({ error: 'User account has been deactivated by an administrator.' });
+      res.status(403).json({
+        error: 'Your account is pending administrator approval or has been deactivated.',
+        code: 'PENDING_APPROVAL',
+      });
       return;
     }
     req.authUser = syncedUser;
     next();
   } catch (error) {
-    console.error('Authentication check failed:', error);
+    if (error instanceof GoogleAuthError) {
+      res.status(error.statusCode).json({ error: error.message, code: error.code });
+      return;
+    }
+    console.error('Authentication check failed:', error instanceof Error ? error.message : 'unknown');
     res.status(401).json({ error: 'Invalid or expired authentication token.' });
   }
 }

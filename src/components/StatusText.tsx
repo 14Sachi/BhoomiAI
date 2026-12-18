@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
+import { useI18n } from '../context/I18nContext.tsx';
 import type {
   ConfidenceTier,
   UserRole,
@@ -47,53 +48,46 @@ export function BhoomiLogo({ compact = false }: { compact?: boolean }) {
   );
 }
 
-export function formatVerificationStatus(status: VerificationStatus | string | null): {
-  label: string;
-  colorClass: string;
-  icon: React.ReactNode;
-} {
+export function VerificationStatusText({ status }: { status: VerificationStatus | string | null }) {
+  const { t } = useI18n();
+
   switch (status) {
     case 'verified':
-      return {
-        label: 'Verified',
-        colorClass: 'text-[#15803D]',
-        icon: <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />,
-      };
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-[#15803D]">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('status.verified')}</span>
+        </span>
+      );
     case 'auto_processed':
-      return {
-        label: 'Auto-Processed',
-        colorClass: 'text-[#14533C]',
-        icon: <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />,
-      };
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-[#14533C]">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Auto-Processed</span>
+        </span>
+      );
     case 'in_review':
-      return {
-        label: 'In Review',
-        colorClass: 'text-[#0369A1]',
-        icon: <Clock className="w-3.5 h-3.5 shrink-0" />,
-      };
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-[#0369A1]">
+          <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('status.in_review')}</span>
+        </span>
+      );
     case 'rejected':
-      return {
-        label: 'Rejected',
-        colorClass: 'text-[#B91C1C]',
-        icon: <XCircle className="w-3.5 h-3.5 shrink-0" />,
-      };
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-[#B91C1C]">
+          <XCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('status.rejected')}</span>
+        </span>
+      );
     default:
-      return {
-        label: 'Pending Verification',
-        colorClass: 'text-[#B45309]',
-        icon: <Clock className="w-3.5 h-3.5 shrink-0" />,
-      };
+      return (
+        <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-[#9A3412]">
+          <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>{t('status.pending_verification')}</span>
+        </span>
+      );
   }
-}
-
-export function VerificationStatusText({ status }: { status: VerificationStatus | string | null }) {
-  const info = formatVerificationStatus(status);
-  return (
-    <span className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${info.colorClass}`}>
-      {info.icon}
-      <span>{info.label}</span>
-    </span>
-  );
 }
 
 export function ValidationStatusText({
@@ -103,34 +97,36 @@ export function ValidationStatusText({
   status: ValidationStatus | string | null;
   hasDuplicateRisk?: boolean;
 }) {
+  const { t } = useI18n();
+
   if (hasDuplicateRisk) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B91C1C] whitespace-nowrap">
-        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-        <span>Duplicate Risk</span>
+        <ShieldAlert className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span>{t('status.dupRisk')}</span>
       </span>
     );
   }
   if (status === 'passed') {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#15803D] whitespace-nowrap">
-        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-        <span>Passed</span>
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span>{t('status.passed')}</span>
       </span>
     );
   }
   if (status === 'warnings') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B45309] whitespace-nowrap">
-        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-        <span>Warnings</span>
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9A3412] whitespace-nowrap">
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span>{t('status.needs_review')}</span>
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#B91C1C] whitespace-nowrap">
-      <FileWarning className="w-3.5 h-3.5 shrink-0" />
-      <span>Issues Found</span>
+      <FileWarning className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      <span>{t('status.failed')}</span>
     </span>
   );
 }
@@ -138,35 +134,44 @@ export function ValidationStatusText({
 export function ConfidenceText({
   score,
   tier,
+  isIncomplete = false,
 }: {
   score: number;
   tier?: ConfidenceTier | string;
+  isIncomplete?: boolean;
 }) {
+  const { t } = useI18n();
   const resolvedTier =
     tier || (score >= 85 ? 'high' : score >= 65 ? 'medium' : 'low');
   const color =
     resolvedTier === 'high'
       ? 'text-[#15803D]'
       : resolvedTier === 'medium'
-        ? 'text-[#B45309]'
+        ? 'text-[#9A3412]'
         : 'text-[#B91C1C]';
   const label =
-    resolvedTier === 'high' ? 'High' : resolvedTier === 'medium' ? 'Medium' : 'Low';
+    resolvedTier === 'high'
+      ? t('status.tierHigh')
+      : resolvedTier === 'medium'
+        ? t('status.tierMedium')
+        : t('status.tierLow');
   return (
     <span className={`font-mono tabular-nums text-xs font-medium whitespace-nowrap ${color}`}>
       {score.toFixed(1)}% · {label}
+      {isIncomplete ? ` · ${t('status.incomplete')}` : ''}
     </span>
   );
 }
 
 export function SeverityText({ severity }: { severity: ValidationSeverity }) {
+  const { t } = useI18n();
   if (severity === 'error') {
-    return <span className="text-xs font-semibold text-[#B91C1C]">Error</span>;
+    return <span className="text-xs font-semibold text-[#B91C1C]">{t('status.severityError')}</span>;
   }
   if (severity === 'warning') {
-    return <span className="text-xs font-semibold text-[#B45309]">Warning</span>;
+    return <span className="text-xs font-semibold text-[#9A3412]">{t('status.severityWarning')}</span>;
   }
-  return <span className="text-xs font-semibold text-[#4B5B6B]">Notice</span>;
+  return <span className="text-xs font-semibold text-[#4B5B6B]">{t('status.severityInfo')}</span>;
 }
 
 export function formatRoleLabel(role: UserRole | string): string {
@@ -219,6 +224,28 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const { t } = useI18n();
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    cancelBtnRef.current?.focus();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        e.preventDefault();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      previousFocusRef.current?.focus();
+    };
+  }, [open, busy, onCancel]);
+
   if (!open) return null;
   return (
     <div
@@ -226,20 +253,24 @@ export function ConfirmDialog({
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
+      aria-describedby="confirm-dialog-desc"
     >
       <div className="w-full max-w-md bg-white border border-[#DCE3E0] rounded-lg p-6 shadow-lg">
         <h3 id="confirm-dialog-title" className="text-base font-semibold text-[#0F1D2B]">
           {title}
         </h3>
-        <p className="mt-2 text-sm text-[#4B5B6B] leading-relaxed">{message}</p>
+        <p id="confirm-dialog-desc" className="mt-2 text-sm text-[#4B5B6B] leading-relaxed">
+          {message}
+        </p>
         <div className="mt-6 flex items-center justify-end gap-3">
           <button
+            ref={cancelBtnRef}
             type="button"
             disabled={busy}
             onClick={onCancel}
             className="px-4 py-2 text-sm font-medium text-[#334155] bg-white border border-[#CBD5E1] rounded-md hover:bg-[#F8FAFC] transition-colors whitespace-nowrap"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
           <button
             type="button"
@@ -251,7 +282,7 @@ export function ConfirmDialog({
                 : 'bg-[#14533C] hover:bg-[#0F3F2D]'
             } disabled:opacity-50`}
           >
-            {busy ? 'Processing...' : confirmLabel}
+            {busy ? '...' : confirmLabel}
           </button>
         </div>
       </div>

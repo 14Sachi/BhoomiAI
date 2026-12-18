@@ -10,8 +10,11 @@ import {
   formatBytes,
   formatDateTime,
 } from '../components/StatusText.tsx';
+import { useI18n } from '../context/I18nContext.tsx';
+import type { TranslationKey } from '../i18n/en.ts';
 import { bhoomiApi, fetchProtectedFileBlob } from '../services/api.ts';
 import {
+  isRecordIncomplete,
   LAND_FIELD_LABELS,
   type LandFieldName,
   type LandRecordDetail,
@@ -20,6 +23,7 @@ import {
 export function RecordDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const recordId = Number(id);
+  const { t } = useI18n();
 
   const [record, setRecord] = useState<LandRecordDetail | null>(null);
   const [originalFile, setOriginalFile] = useState<{
@@ -74,22 +78,31 @@ export function RecordDetailsPage() {
   }, [recordId]);
 
   if (loading) {
-    return <div className="p-8 text-sm text-[#5A6A79]">Loading land record details...</div>;
+    return (
+      <div role="status" className="p-8 text-sm text-[#4B5B6B]">
+        {t('detail.loading')}
+      </div>
+    );
   }
 
   if (error || !record) {
     return (
       <div className="bg-white border border-[#DCE3E0] rounded-lg p-8 text-center">
-        <p className="text-sm font-semibold text-[#B91C1C]">{error || 'Record not found.'}</p>
+        <p className="text-sm font-semibold text-[#B91C1C]">{error || t('detail.notFound')}</p>
         <Link
           to="/records"
           className="mt-4 inline-block px-4 py-2 text-xs font-medium text-white bg-[#14533C] rounded-md"
         >
-          Return to Land Records
+          {t('detail.backToRepo')}
         </Link>
       </div>
     );
   }
+
+  const getFieldLabel = (fieldName: string) => {
+    const key = `fields.${fieldName}` as TranslationKey;
+    return LAND_FIELD_LABELS[fieldName as LandFieldName] ? t(key) : fieldName;
+  };
 
   return (
     <div className="space-y-6">
@@ -100,13 +113,13 @@ export function RecordDetailsPage() {
             to="/records"
             className="inline-flex items-center gap-1 text-xs font-medium text-[#14533C] hover:underline"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Land Records</span>
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('detail.backToRepo')}</span>
           </Link>
           <h2 className="text-xl font-bold text-[#0F1D2B]">
-            Land Record #{record.id} — {record.ownerName || 'Owner Not Found'}
+            #{record.id} — {record.ownerName || t('common.notFound')}
           </h2>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-[#5A6A79]">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[#4B5B6B]">
             <VerificationStatusText status={record.verificationStatus} />
             <span aria-hidden="true">·</span>
             <ValidationStatusText
@@ -114,10 +127,14 @@ export function RecordDetailsPage() {
               hasDuplicateRisk={record.hasDuplicateRisk}
             />
             <span aria-hidden="true">·</span>
-            <ConfidenceText score={record.overallConfidence} tier={record.confidenceTier} />
+            <ConfidenceText
+              score={record.overallConfidence}
+              tier={record.confidenceTier}
+              isIncomplete={isRecordIncomplete(record)}
+            />
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
-              Survey {record.surveyNumber || 'Not Found'}
+              {t('fields.surveyNumber')}: {record.surveyNumber || t('common.notFound')}
             </span>
           </div>
         </div>
@@ -126,31 +143,31 @@ export function RecordDetailsPage() {
           to={`/verification/${record.id}`}
           className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors whitespace-nowrap self-start sm:self-auto"
         >
-          <CheckSquare className="w-3.5 h-3.5" />
-          <span>Edit / Verify Record</span>
+          <CheckSquare className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{t('detail.openWorkspace')}</span>
         </Link>
       </div>
 
       {/* Section 1: Document Information & Protected Previews */}
       <section className="bg-white border border-[#DCE3E0] rounded-lg p-5 space-y-4">
         <h3 className="text-sm font-semibold text-[#0F1D2B] pb-3 border-b border-[#E5EAE8]">
-          1. Document Information & Source Preview
+          {t('detail.sourceDocTitle')}
         </h3>
         <dl className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
           <div>
-            <dt className="text-[#5A6A79]">Original Filename</dt>
+            <dt className="text-[#4B5B6B]">{t('detail.originalFilename')}</dt>
             <dd className="mt-1 font-medium text-[#0F1D2B] break-all">
               {record.document.originalFilename}
             </dd>
           </div>
           <div>
-            <dt className="text-[#5A6A79]">File Type & Size</dt>
+            <dt className="text-[#4B5B6B]">{t('detail.fileTypeSize')}</dt>
             <dd className="mt-1 font-mono tabular-nums text-[#0F1D2B]">
               {record.document.documentType} · {formatBytes(record.document.fileSizeBytes)}
             </dd>
           </div>
           <div>
-            <dt className="text-[#5A6A79]">Uploaded By & Date</dt>
+            <dt className="text-[#4B5B6B]">{t('detail.uploadedByDate')}</dt>
             <dd className="mt-1 text-[#0F1D2B]">
               {record.document.uploadedByName || 'System'} ·{' '}
               <span className="font-mono tabular-nums">
@@ -159,7 +176,7 @@ export function RecordDetailsPage() {
             </dd>
           </div>
           <div>
-            <dt className="text-[#5A6A79]">Language Hint</dt>
+            <dt className="text-[#4B5B6B]">{t('detail.languageHint')}</dt>
             <dd className="mt-1 font-mono text-[#0F1D2B]">{record.document.languageHint}</dd>
           </div>
         </dl>
@@ -168,7 +185,7 @@ export function RecordDetailsPage() {
           <div className="pt-4 border-t border-[#E5EAE8] grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div>
               <p className="text-xs font-medium text-[#334155] mb-2">
-                Original Archived Document
+                {t('detail.scanPreview')}
               </p>
               {originalFile.contentType.startsWith('image/') ? (
                 <img
@@ -177,25 +194,29 @@ export function RecordDetailsPage() {
                   className="w-full max-h-[380px] object-contain border border-[#DCE3E0] rounded bg-[#FAFBFB]"
                 />
               ) : originalFile.textContent !== undefined ? (
-                <pre className="p-3 bg-[#F8FAF9] border border-[#E5EAE8] rounded text-xs font-mono text-[#0F1D2B] whitespace-pre-wrap max-h-64 overflow-auto">
+                <pre
+                  tabIndex={0}
+                  aria-label={t('detail.scanPreview')}
+                  className="p-3 bg-[#F8FAF9] border border-[#E5EAE8] rounded text-xs font-mono text-[#0F1D2B] whitespace-pre-wrap max-h-64 overflow-auto"
+                >
                   {originalFile.textContent}
                 </pre>
               ) : (
-                <p className="text-xs text-[#5A6A79]">Document archived securely ({originalFile.contentType}).</p>
+                <p className="text-xs text-[#4B5B6B]">({originalFile.contentType})</p>
               )}
             </div>
             {processedImageUrl && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-medium text-[#334155]">
-                    Preprocessed Image (Used for OCR)
+                    {t('detail.preprocessedTitle')}
                   </p>
                   {record.document.preprocessingMeta?.qualityAssessment && (
                     <span
                       className={`font-mono text-xs font-semibold ${
                         record.document.preprocessingMeta.qualityAssessment === 'clear'
                           ? 'text-[#15803D]'
-                          : 'text-[#B45309]'
+                          : 'text-[#9A3412]'
                       }`}
                     >
                       Scan Quality:{' '}
@@ -211,7 +232,7 @@ export function RecordDetailsPage() {
                   className="w-full max-h-[380px] object-contain border border-[#DCE3E0] rounded bg-[#FAFBFB]"
                 />
                 {record.document.preprocessingMeta && (
-                  <div className="text-[11px] text-[#5A6A79] space-y-0.5 font-mono tabular-nums">
+                  <div className="text-[11px] text-[#4B5B6B] space-y-0.5 font-mono tabular-nums">
                     {record.document.preprocessingMeta.sharpnessScore !== undefined && (
                       <p>
                         Sharpness: {record.document.preprocessingMeta.sharpnessScore} · Skew:{' '}
@@ -223,7 +244,7 @@ export function RecordDetailsPage() {
                     )}
                     {record.document.preprocessingMeta.qualityIssues &&
                       record.document.preprocessingMeta.qualityIssues.length > 0 && (
-                        <p className="text-[#B45309] font-sans">
+                        <p className="text-[#9A3412] font-sans">
                           Detected Issues:{' '}
                           {record.document.preprocessingMeta.qualityIssues
                             .map((q) => q.replace(/_/g, ' '))
@@ -239,17 +260,17 @@ export function RecordDetailsPage() {
 
         {record.document.pipelineStages && record.document.pipelineStages.length > 0 && (
           <div className="pt-4 border-t border-[#E5EAE8]">
-            <p className="text-xs font-medium text-[#334155] mb-2">Pipeline Execution Stages</p>
+            <p className="text-xs font-medium text-[#334155] mb-2">{t('detail.pipelineTitle')}</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
               {record.document.pipelineStages.map((s) => (
                 <div key={s.stage} className="p-2.5 bg-[#FAFBFB] border border-[#E5EAE8] rounded">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[#0F1D2B]">{s.label}</span>
-                    <span className="font-mono tabular-nums text-[11px] text-[#5A6A79]">
+                    <span className="font-mono tabular-nums text-[11px] text-[#4B5B6B]">
                       {s.durationMs}ms
                     </span>
                   </div>
-                  <p className="mt-1 text-[#5A6A79] leading-snug">{s.summary}</p>
+                  <p className="mt-1 text-[#4B5B6B] leading-snug">{s.summary}</p>
                 </div>
               ))}
             </div>
@@ -260,19 +281,17 @@ export function RecordDetailsPage() {
       {/* Section 2: Extracted Structured Fields */}
       <section className="bg-white border border-[#DCE3E0] rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E5EAE8]">
-          <h3 className="text-sm font-semibold text-[#0F1D2B]">
-            2. Extracted Land-Record Information
-          </h3>
+          <h3 className="text-sm font-semibold text-[#0F1D2B]">{t('detail.fieldsTitle')}</h3>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
-              <tr className="border-b border-[#E5EAE8] bg-[#FAFBFB] text-xs font-medium text-[#5A6A79]">
-                <th className="py-2.5 px-4">Field</th>
-                <th className="py-2.5 px-4">Current Value</th>
-                <th className="py-2.5 px-4">Status</th>
-                <th className="py-2.5 px-4">Confidence</th>
-                <th className="py-2.5 px-4">Source Traceability</th>
+              <tr className="border-b border-[#E5EAE8] bg-[#FAFBFB] text-xs font-medium text-[#4B5B6B]">
+                <th className="py-2.5 px-4">{t('detail.colField')}</th>
+                <th className="py-2.5 px-4">{t('detail.colValue')}</th>
+                <th className="py-2.5 px-4">{t('queue.colStatus')}</th>
+                <th className="py-2.5 px-4">{t('detail.colConfidence')}</th>
+                <th className="py-2.5 px-4">{t('detail.colSource')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5EAE8]">
@@ -281,14 +300,14 @@ export function RecordDetailsPage() {
                 return (
                   <tr key={field.fieldName} className="hover:bg-[#FAFBFB]">
                     <td className="py-2.5 px-4 text-xs font-medium text-[#334155] whitespace-nowrap">
-                      {LAND_FIELD_LABELS[field.fieldName as LandFieldName] || field.fieldName}
+                      {getFieldLabel(field.fieldName)}
                     </td>
                     <td className="py-2.5 px-4 text-sm text-[#0F1D2B]">
-                      {displayVal || <span className="text-[#94A3B8] italic">Not Found</span>}
+                      {displayVal || <span className="text-[#526271] italic">{t('common.notFound')}</span>}
                       {field.correctedValue &&
                         field.extractedValue &&
                         field.correctedValue !== field.extractedValue && (
-                          <span className="block text-[11px] text-[#64748B]">
+                          <span className="block text-[11px] text-[#4B5B6B]">
                             Original OCR value: {field.extractedValue}
                           </span>
                         )}
@@ -299,7 +318,7 @@ export function RecordDetailsPage() {
                     <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-[#0F1D2B] whitespace-nowrap">
                       {field.confidence.toFixed(0)}%
                     </td>
-                    <td className="py-2.5 px-4 font-mono text-xs text-[#5A6A79] max-w-md truncate">
+                    <td className="py-2.5 px-4 font-mono text-xs text-[#4B5B6B] max-w-md truncate">
                       {field.sourceSnippet || '—'}
                     </td>
                   </tr>
@@ -314,7 +333,7 @@ export function RecordDetailsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white border border-[#DCE3E0] rounded-lg p-5 space-y-3">
           <h3 className="text-sm font-semibold text-[#0F1D2B] pb-3 border-b border-[#E5EAE8]">
-            3. OCR Engine Information
+            {t('detail.ocrTitle')}
           </h3>
           {record.ocr ? (
             <>
@@ -330,19 +349,23 @@ export function RecordDetailsPage() {
                   {record.ocr.errorInfo}
                 </p>
               )}
-              <pre className="p-3.5 bg-[#F8FAF9] border border-[#E5EAE8] rounded text-xs font-mono text-[#0F1D2B] whitespace-pre-wrap max-h-72 overflow-auto leading-relaxed">
+              <pre
+                tabIndex={0}
+                aria-label={t('detail.ocrTitle')}
+                className="p-3.5 bg-[#F8FAF9] border border-[#E5EAE8] rounded text-xs font-mono text-[#0F1D2B] whitespace-pre-wrap max-h-72 overflow-auto leading-relaxed"
+              >
                 {record.ocr.rawText || '(No text extracted)'}
               </pre>
             </>
           ) : (
-            <p className="text-xs text-[#5A6A79]">No OCR output recorded.</p>
+            <p className="text-xs text-[#4B5B6B]">{t('detail.noOcr')}</p>
           )}
         </section>
 
         <section className="bg-white border border-[#DCE3E0] rounded-lg p-5 space-y-3">
           <div className="flex items-center justify-between pb-3 border-b border-[#E5EAE8]">
             <h3 className="text-sm font-semibold text-[#0F1D2B]">
-              4. Validation & Duplicate Analysis
+              {t('detail.validationTitle', { count: record.validationIssues.length })}
             </h3>
             <ValidationStatusText
               status={record.validationStatus}
@@ -350,31 +373,28 @@ export function RecordDetailsPage() {
             />
           </div>
           {record.validationIssues.length === 0 ? (
-            <p className="text-xs text-[#15803D]">
-              All configured required-field, numeric, format, consistency, and duplicate checks
-              passed.
-            </p>
+            <p className="text-xs text-[#15803D]">{t('detail.noValidation')}</p>
           ) : (
             <ul className="divide-y divide-[#E5EAE8]">
               {record.validationIssues.map((issue, idx) => (
                 <li key={issue.id ?? idx} className="py-3 text-xs space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[#0F1D2B]">
-                      {LAND_FIELD_LABELS[issue.fieldName as LandFieldName] || issue.fieldName}
+                      {getFieldLabel(issue.fieldName)}
                     </span>
                     <SeverityText severity={issue.severity} />
                   </div>
                   <p className="text-[#334155]">{issue.description}</p>
                   {issue.suggestedCorrection && (
-                    <p className="text-[#5A6A79]">Suggested: {issue.suggestedCorrection}</p>
+                    <p className="text-[#4B5B6B]">{issue.suggestedCorrection}</p>
                   )}
                   {issue.duplicateRecordId && (
                     <Link
                       to={`/records/${issue.duplicateRecordId}`}
                       className="inline-flex items-center gap-1 text-[#14533C] font-medium hover:underline"
                     >
-                      <span>View Candidate Record #{issue.duplicateRecordId}</span>
-                      <ExternalLink className="w-3 h-3" />
+                      <span>#{issue.duplicateRecordId}</span>
+                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
                     </Link>
                   )}
                 </li>
@@ -388,29 +408,29 @@ export function RecordDetailsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white border border-[#DCE3E0] rounded-lg p-5 space-y-3">
           <h3 className="text-sm font-semibold text-[#0F1D2B] pb-3 border-b border-[#E5EAE8]">
-            5. Verification Status & Correction History
+            {t('detail.verificationTitle')}
           </h3>
           <dl className="grid grid-cols-2 gap-3 text-xs">
             <div>
-              <dt className="text-[#5A6A79]">Current Status</dt>
+              <dt className="text-[#4B5B6B]">{t('detail.currentStatus')}</dt>
               <dd className="mt-1">
                 <VerificationStatusText status={record.verificationStatus} />
               </dd>
             </div>
             <div>
-              <dt className="text-[#5A6A79]">Verified By</dt>
+              <dt className="text-[#4B5B6B]">{t('detail.verifiedBy')}</dt>
               <dd className="mt-1 text-[#0F1D2B] font-medium">
-                {record.verifiedByName || 'Not yet verified by officer'}
+                {record.verifiedByName || '—'}
               </dd>
             </div>
             <div>
-              <dt className="text-[#5A6A79]">Verified Timestamp</dt>
+              <dt className="text-[#4B5B6B]">{t('detail.verifiedTimestamp')}</dt>
               <dd className="mt-1 font-mono tabular-nums text-[#0F1D2B]">
                 {formatDateTime(record.verifiedAt)}
               </dd>
             </div>
             <div>
-              <dt className="text-[#5A6A79]">Notes</dt>
+              <dt className="text-[#4B5B6B]">{t('detail.notes')}</dt>
               <dd className="mt-1 text-[#334155]">{record.reviewNotes || '—'}</dd>
             </div>
           </dl>
@@ -423,11 +443,11 @@ export function RecordDetailsPage() {
                     <span className="font-semibold text-[#0F1D2B]">
                       {formatActionLabel(h.action)} · {h.actorName}
                     </span>
-                    <span className="font-mono tabular-nums text-[#64748B]">
+                    <span className="font-mono tabular-nums text-[#4B5B6B]">
                       {formatDateTime(h.createdAt)}
                     </span>
                   </div>
-                  {h.notes && <p className="mt-0.5 text-[#5A6A79]">{h.notes}</p>}
+                  {h.notes && <p className="mt-0.5 text-[#4B5B6B]">{h.notes}</p>}
                 </li>
               ))}
             </ul>
@@ -436,10 +456,10 @@ export function RecordDetailsPage() {
 
         <section className="bg-white border border-[#DCE3E0] rounded-lg p-5 space-y-3">
           <h3 className="text-sm font-semibold text-[#0F1D2B] pb-3 border-b border-[#E5EAE8]">
-            6. Chronological Audit History
+            {t('detail.auditTitle')}
           </h3>
           {record.auditHistory.length === 0 ? (
-            <p className="text-xs text-[#5A6A79]">No audit events recorded for this record.</p>
+            <p className="text-xs text-[#4B5B6B]">{t('detail.noAudit')}</p>
           ) : (
             <ul className="divide-y divide-[#E5EAE8]">
               {record.auditHistory.map((log) => (
@@ -448,11 +468,11 @@ export function RecordDetailsPage() {
                     <span className="font-semibold text-[#0F1D2B]">
                       {formatActionLabel(log.action)}
                     </span>
-                    <span className="font-mono tabular-nums text-[#64748B]">
+                    <span className="font-mono tabular-nums text-[#4B5B6B]">
                       {formatDateTime(log.createdAt)}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-[#5A6A79]">{log.actorLabel}</p>
+                  <p className="mt-0.5 text-[#4B5B6B]">{log.actorLabel}</p>
                 </li>
               ))}
             </ul>

@@ -5,8 +5,12 @@ import cors from 'cors';
 import express from 'express';
 import helmet from 'helmet';
 import { createServer as createViteServer } from 'vite';
+import { isStartupMigrationsEnabled, runDatabaseMigrations } from './src/db/migrate.ts';
+import { validateGeminiVisionConfig } from './src/pipeline/geminiVisionOcr.ts';
 import { ensureTessdataDownloaded } from './src/pipeline/tessdataManager.ts';
+import { resolveSessionSecret } from './src/server/authService.ts';
 import { createApiRouter } from './src/server/routes.ts';
+import { getStorageProvider } from './src/storage/storageProvider.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,6 +82,21 @@ export function createHelmetMiddleware(prodMode: boolean) {
 }
 
 async function startServer() {
+  if (isStartupMigrationsEnabled()) {
+    console.log('[BhoomiAI] Applying database migrations on startup (BHOOMI_RUN_MIGRATIONS=true)...');
+    await runDatabaseMigrations();
+    console.log('[BhoomiAI] Database migrations applied.');
+  }
+
+  // Validate SESSION_SECRET in production (refuses startup if missing or < 32 chars)
+  resolveSessionSecret();
+
+  // Validate and initialize document object storage driver (local | gcs) — fails closed if misconfigured
+  const storage = getStorageProvider();
+
+  // Validate optional Gemini Vision model ID on startup; warns and disables vision tier on failure
+  await validateGeminiVisionConfig();
+
   const app = express();
   app.set('trust proxy', 1);
   app.use(createHelmetMiddleware(isProduction));
@@ -110,7 +129,7 @@ async function startServer() {
   app.use(express.urlencoded({ extended: false }));
 
   // Mount REST API routes before Vite / static frontend
-  app.use('/api', createApiRouter());
+  app.use('/api', createApiRouter({ storage }));
 
   // Structured JSON error handler for API routes
   app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

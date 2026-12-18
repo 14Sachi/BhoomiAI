@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Cpu, Download, RefreshCw, Save, UserPlus } from 'lucide-react';
+import { BookOpen, Cpu, Download, ExternalLink, RefreshCw, Save, UserPlus } from 'lucide-react';
 import { formatDateTime, formatRoleLabel } from '../components/StatusText.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useI18n } from '../context/I18nContext.tsx';
 import { bhoomiApi } from '../services/api.ts';
 import {
   DEFAULT_VALIDATION_SETTINGS,
@@ -20,6 +21,7 @@ const OCR_MODE_LABELS: Record<OcrRoutingMode, string> = {
 
 export function SettingsPage() {
   const { user } = useAuth();
+  const { t } = useI18n();
   const isAdmin = user?.role === 'administrator';
 
   const [settings, setSettings] = useState<SystemValidationSettings>(DEFAULT_VALIDATION_SETTINGS);
@@ -40,6 +42,11 @@ export function SettingsPage() {
   const [newRole, setNewRole] = useState<UserRole>('officer');
   const [newDept, setNewDept] = useState('District Revenue Office');
   const [creatingUser, setCreatingUser] = useState(false);
+
+  // Account password change form (local accounts)
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [nextPassword, setNextPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -163,7 +170,10 @@ export function SettingsPage() {
     }
   };
 
-  const handleToggleUser = async (target: AuthUser, changes: { role?: UserRole; isActive?: boolean }) => {
+  const handleToggleUser = async (
+    target: AuthUser,
+    changes: { role?: UserRole; isActive?: boolean },
+  ) => {
     setFeedback(null);
     try {
       await bhoomiApi.updateUser(target.id, changes);
@@ -185,19 +195,54 @@ export function SettingsPage() {
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setChangingPassword(true);
+    setFeedback(null);
+    try {
+      await bhoomiApi.changePassword({
+        currentPassword,
+        newPassword: nextPassword,
+      });
+      setCurrentPassword('');
+      setNextPassword('');
+      setFeedback({
+        type: 'success',
+        message: 'Password updated and prior active sessions revoked.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to change password.',
+      });
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
   if (loading) {
-    return <div className="p-8 text-sm text-[#5A6A79]">Loading configuration...</div>;
+    return (
+      <div role="status" className="p-8 text-sm text-[#4B5B6B]">
+        {t('settings.loading')}
+      </div>
+    );
   }
 
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-bold text-[#0F1D2B]">System Configuration & Governance</h2>
-        <p className="text-sm text-[#5A6A79] mt-0.5">
-          Configure hybrid OCR routing, deterministic validation thresholds, local ML training, and
-          authorized officer roles.
-        </p>
+        <h2 className="text-xl font-bold text-[#0F1D2B]">{t('settings.title')}</h2>
+        <p className="text-sm text-[#4B5B6B] mt-0.5">{t('settings.subtitle')}</p>
       </div>
+
+      {!isAdmin && user && (
+        <div
+          role="status"
+          className="p-3.5 rounded-md border border-[#DCE3E0] bg-[#FAFBFB] text-xs text-[#334155]"
+        >
+          {t('settings.readOnlyBanner', { role: t(`role.${user.role}`) })}
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -220,9 +265,9 @@ export function SettingsPage() {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-[#E5EAE8]">
           <div>
             <h3 className="text-sm font-semibold text-[#0F1D2B]">
-              Hybrid OCR Routing, Confidence &amp; Validation Rules
+              {t('settings.validationHeading')}
             </h3>
-            <p className="text-xs text-[#5A6A79] mt-0.5">
+            <p className="text-xs text-[#4B5B6B] mt-0.5">
               {isAdmin
                 ? 'Changes apply immediately to subsequent document uploads and re-validations.'
                 : 'Read-only view. Administrator privileges are required to modify validation rules.'}
@@ -234,8 +279,10 @@ export function SettingsPage() {
               disabled={savingSettings}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap self-start sm:self-auto"
             >
-              <Save className="w-3.5 h-3.5" />
-              <span>{savingSettings ? 'Saving...' : 'Save Configuration'}</span>
+              <Save className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                {savingSettings ? t('settings.savingRules') : t('settings.saveRulesBtn')}
+              </span>
             </button>
           )}
         </div>
@@ -246,7 +293,7 @@ export function SettingsPage() {
               htmlFor="setting-ocr-mode"
               className="block text-xs font-medium text-[#334155] mb-1"
             >
-              OCR Processing &amp; Escalation Mode
+              {t('settings.ocrModeLabel')}
             </label>
             <select
               id="setting-ocr-mode"
@@ -258,7 +305,7 @@ export function SettingsPage() {
                   ocrMode: e.target.value as OcrRoutingMode,
                 }))
               }
-              className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white disabled:bg-[#F8FAF9]"
+              className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] disabled:bg-[#F8FAF9]"
             >
               <option value="hybrid_tiered">{OCR_MODE_LABELS.hybrid_tiered}</option>
               <option value="local_only">{OCR_MODE_LABELS.local_only}</option>
@@ -271,7 +318,7 @@ export function SettingsPage() {
               htmlFor="setting-escalation-threshold"
               className="block text-xs font-medium text-[#334155] mb-1"
             >
-              Local-to-Vision Escalation Threshold (%)
+              {t('settings.escalationThresholdLabel')}
             </label>
             <input
               id="setting-escalation-threshold"
@@ -286,7 +333,7 @@ export function SettingsPage() {
                   localEscalationConfidenceThreshold: Number(e.target.value),
                 }))
               }
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#CBD5E1] rounded-md bg-white disabled:bg-[#F8FAF9]"
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] disabled:bg-[#F8FAF9]"
             />
           </div>
 
@@ -295,7 +342,7 @@ export function SettingsPage() {
               htmlFor="setting-high-conf"
               className="block text-xs font-medium text-[#334155] mb-1"
             >
-              High Confidence Threshold (%)
+              {t('settings.highThresholdLabel')}
             </label>
             <input
               id="setting-high-conf"
@@ -307,7 +354,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 setSettings((s) => ({ ...s, highConfidenceThreshold: Number(e.target.value) }))
               }
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#CBD5E1] rounded-md bg-white disabled:bg-[#F8FAF9]"
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] disabled:bg-[#F8FAF9]"
             />
           </div>
 
@@ -316,7 +363,7 @@ export function SettingsPage() {
               htmlFor="setting-med-conf"
               className="block text-xs font-medium text-[#334155] mb-1"
             >
-              Medium Confidence Threshold (%)
+              {t('settings.mediumThresholdLabel')}
             </label>
             <input
               id="setting-med-conf"
@@ -328,7 +375,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 setSettings((s) => ({ ...s, mediumConfidenceThreshold: Number(e.target.value) }))
               }
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#CBD5E1] rounded-md bg-white disabled:bg-[#F8FAF9]"
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] disabled:bg-[#F8FAF9]"
             />
           </div>
 
@@ -337,7 +384,7 @@ export function SettingsPage() {
               htmlFor="setting-max-area"
               className="block text-xs font-medium text-[#334155] mb-1"
             >
-              Suspicious Area Warning Limit (Hectares)
+              {t('settings.maxAreaLabel')}
             </label>
             <input
               id="setting-max-area"
@@ -349,7 +396,7 @@ export function SettingsPage() {
               onChange={(e) =>
                 setSettings((s) => ({ ...s, maxAreaHectares: Number(e.target.value) }))
               }
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#CBD5E1] rounded-md bg-white disabled:bg-[#F8FAF9]"
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] disabled:bg-[#F8FAF9]"
             />
           </div>
 
@@ -358,7 +405,7 @@ export function SettingsPage() {
               htmlFor="setting-ocr-lang"
               className="block text-xs font-medium text-[#334155] mb-1"
             >
-              Default OCR Language Profile
+              {t('settings.defaultLangLabel')}
             </label>
             <select
               id="setting-ocr-lang"
@@ -370,11 +417,11 @@ export function SettingsPage() {
                   defaultOcrLanguage: e.target.value as 'eng' | 'hin' | 'eng+hin',
                 }))
               }
-              className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white disabled:bg-[#F8FAF9]"
+              className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] disabled:bg-[#F8FAF9]"
             >
-              <option value="eng+hin">English + Hindi (Devanagari)</option>
-              <option value="eng">English Only</option>
-              <option value="hin">Hindi Only</option>
+              <option value="eng+hin">{t('upload.langBilingual')}</option>
+              <option value="eng">{t('upload.langEnglish')}</option>
+              <option value="hin">{t('upload.langHindi')}</option>
             </select>
           </div>
 
@@ -383,7 +430,7 @@ export function SettingsPage() {
               htmlFor="setting-survey-regex"
               className="block text-xs font-medium text-[#334155] mb-1"
             >
-              Survey Number Format Pattern (Regular Expression)
+              {t('settings.surveyPatternLabel')}
             </label>
             <input
               id="setting-survey-regex"
@@ -393,26 +440,29 @@ export function SettingsPage() {
               onChange={(e) =>
                 setSettings((s) => ({ ...s, surveyNumberPattern: e.target.value }))
               }
-              className="w-full px-3 py-2 text-xs font-mono border border-[#CBD5E1] rounded-md bg-white disabled:bg-[#F8FAF9]"
+              className="w-full px-3 py-2 text-xs font-mono border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] disabled:bg-[#F8FAF9]"
             />
           </div>
         </div>
 
-        <label className="inline-flex items-center gap-2.5 text-sm text-[#0F1D2B] pt-2">
+        <div className="flex items-start gap-2.5 pt-2">
           <input
+            id="setting-auto-processing"
             type="checkbox"
             disabled={!isAdmin}
             checked={settings.enableAutoProcessing}
             onChange={(e) =>
               setSettings((s) => ({ ...s, enableAutoProcessing: e.target.checked }))
             }
-            className="rounded border-[#CBD5E1] accent-[#14533C]"
+            className="mt-0.5 rounded border-[#CBD5E1] accent-[#14533C]"
           />
-          <span>
-            Allow high-confidence records with zero validation errors and zero duplicate flags to
-            enter Auto-Processed state (official verification still requires officer sign-off)
-          </span>
-        </label>
+          <label
+            htmlFor="setting-auto-processing"
+            className="text-sm text-[#0F1D2B] cursor-pointer"
+          >
+            {t('settings.autoProcessingLabel')}
+          </label>
+        </div>
       </form>
 
       {/* Hybrid OCR & Trainable Local ML Engine Panel */}
@@ -422,9 +472,9 @@ export function SettingsPage() {
             <div>
               <h3 className="text-sm font-semibold text-[#0F1D2B] flex items-center gap-2">
                 <Cpu className="w-4 h-4 text-[#14533C]" aria-hidden="true" />
-                <span>Hybrid OCR &amp; Local ML Engine</span>
+                <span>{t('settings.hybridMlHeading')}</span>
               </h3>
-              <p className="text-xs text-[#5A6A79] mt-0.5">
+              <p className="text-xs text-[#4B5B6B] mt-0.5">
                 Clear documents run locally first; unclear scans or low-confidence reads escalate to
                 Vision OCR. Officer-verified records retrain the local bilingual Naive Bayes
                 classifier and export as JSONL for custom Vision/OCR fine-tuning.
@@ -438,8 +488,11 @@ export function SettingsPage() {
                   onClick={handleRetrainLocalMl}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#14533C] bg-white border border-[#14533C] hover:bg-[#EBF3EF] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${retrainingMl ? 'animate-spin' : ''}`} />
-                  <span>{retrainingMl ? 'Retraining...' : 'Retrain Local Classifier'}</span>
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${retrainingMl ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{retrainingMl ? 'Retraining...' : t('settings.retrainBtn')}</span>
                 </button>
                 <button
                   type="button"
@@ -447,9 +500,9 @@ export function SettingsPage() {
                   onClick={handleExportDataset}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>
-                    {exportingDataset ? 'Exporting...' : 'Export Fine-Tuning Dataset (JSONL)'}
+                    {exportingDataset ? 'Exporting...' : t('settings.exportAllBtn')}
                   </span>
                 </button>
               </div>
@@ -458,27 +511,27 @@ export function SettingsPage() {
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="p-3.5 rounded-md bg-[#FAFBFB] border border-[#E5EAE8]">
-              <p className="text-xs text-[#5A6A79]">Local Fast-Path Handled</p>
+              <p className="text-xs text-[#4B5B6B]">Local Fast-Path Handled</p>
               <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#0F1D2B]">
                 {mlStatus.routingMetrics.localHandledPercent}%
               </p>
-              <p className="text-xs text-[#5A6A79] font-mono tabular-nums mt-0.5">
+              <p className="text-xs text-[#4B5B6B] font-mono tabular-nums mt-0.5">
                 {mlStatus.routingMetrics.localFastPathCount} of{' '}
                 {mlStatus.routingMetrics.totalProcessedOcr} OCR runs
               </p>
             </div>
 
             <div className="p-3.5 rounded-md bg-[#FAFBFB] border border-[#E5EAE8]">
-              <p className="text-xs text-[#5A6A79]">Vision Escalated / Direct</p>
+              <p className="text-xs text-[#4B5B6B]">Vision Escalated / Direct</p>
               <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#0F1D2B]">
                 {mlStatus.routingMetrics.escalatedToVisionCount} /{' '}
                 {mlStatus.routingMetrics.visionDirectCount}
               </p>
-              <p className="text-xs text-[#5A6A79] mt-0.5">
+              <p className="text-xs text-[#4B5B6B] mt-0.5">
                 Vision API:{' '}
                 <span
                   className={
-                    mlStatus.visionApiConfigured ? 'text-[#15803D] font-medium' : 'text-[#B45309]'
+                    mlStatus.visionApiConfigured ? 'text-[#15803D] font-medium' : 'text-[#9A3412]'
                   }
                 >
                   {mlStatus.visionApiConfigured ? 'Configured' : 'Offline Fallback'}
@@ -487,24 +540,59 @@ export function SettingsPage() {
             </div>
 
             <div className="p-3.5 rounded-md bg-[#FAFBFB] border border-[#E5EAE8]">
-              <p className="text-xs text-[#5A6A79]">Local Classifier Model</p>
+              <p className="text-xs text-[#4B5B6B]">Local Classifier Model</p>
               <p className="mt-1 text-sm font-semibold font-mono text-[#0F1D2B] truncate">
                 {mlStatus.localClassifier.version}
               </p>
-              <p className="text-xs text-[#5A6A79] font-mono tabular-nums mt-1">
+              <p className="text-xs text-[#4B5B6B] font-mono tabular-nums mt-1">
                 {mlStatus.localClassifier.totalSamples} samples ·{' '}
                 {mlStatus.localClassifier.vocabularySize} features
               </p>
             </div>
 
             <div className="p-3.5 rounded-md bg-[#FAFBFB] border border-[#E5EAE8]">
-              <p className="text-xs text-[#5A6A79]">Officer-Verified Training Pool</p>
+              <p className="text-xs text-[#4B5B6B]">Officer-Verified Training Pool</p>
               <p className="mt-1 text-xl font-bold font-mono tabular-nums text-[#0F1D2B]">
                 {mlStatus.verifiedRecordsAvailableForTraining}
               </p>
-              <p className="text-xs text-[#5A6A79] mt-0.5">
+              <p className="text-xs text-[#4B5B6B] mt-0.5">
                 Last trained {formatDateTime(mlStatus.localClassifier.trainedAt)}
               </p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Administrator OpenAPI 3 Documentation */}
+      {isAdmin && (
+        <section className="bg-white border border-[#DCE3E0] rounded-lg p-6 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0F1D2B] flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-[#14533C]" aria-hidden="true" />
+                <span>{t('settings.apiDocsHeading')}</span>
+              </h3>
+              <p className="text-xs text-[#4B5B6B] mt-1">{t('settings.apiDocsDesc')}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <a
+                href="/api/docs?format=html"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#14533C] bg-white border border-[#14533C] hover:bg-[#EBF3EF] rounded-md transition-colors whitespace-nowrap"
+              >
+                <span>{t('settings.openApiHtmlLink')}</span>
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              </a>
+              <a
+                href="/api/docs"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{t('settings.openApiJsonLink')}</span>
+              </a>
             </div>
           </div>
         </section>
@@ -514,12 +602,9 @@ export function SettingsPage() {
       {isAdmin && (
         <section className="bg-white border border-[#DCE3E0] rounded-lg p-6 space-y-6">
           <div className="pb-4 border-b border-[#E5EAE8]">
-            <h3 className="text-sm font-semibold text-[#0F1D2B]">
-              Authorized Users & Role-Based Access Control
-            </h3>
-            <p className="text-xs text-[#5A6A79] mt-0.5">
-              Provision Administrator, Land Record Officer, and Reviewer accounts with backend RBAC
-              enforcement.
+            <h3 className="text-sm font-semibold text-[#0F1D2B]">{t('settings.usersHeading')}</h3>
+            <p className="text-xs text-[#4B5B6B] mt-0.5">
+              {t('settings.createUserHeading')}
             </p>
           </div>
 
@@ -529,7 +614,7 @@ export function SettingsPage() {
           >
             <div>
               <label htmlFor="new-user-name" className="block text-xs font-medium text-[#334155] mb-1">
-                Full Name
+                {t('settings.userFullNameLabel')}
               </label>
               <input
                 id="new-user-name"
@@ -538,12 +623,12 @@ export function SettingsPage() {
                 value={newFullName}
                 onChange={(e) => setNewFullName(e.target.value)}
                 placeholder="Officer Name"
-                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
               />
             </div>
             <div>
               <label htmlFor="new-user-email" className="block text-xs font-medium text-[#334155] mb-1">
-                Official Email
+                {t('settings.userEmailLabel')}
               </label>
               <input
                 id="new-user-email"
@@ -552,12 +637,12 @@ export function SettingsPage() {
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
                 placeholder="name@revenue.gov.in"
-                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
               />
             </div>
             <div>
               <label htmlFor="new-user-pass" className="block text-xs font-medium text-[#334155] mb-1">
-                Password (min 8)
+                {t('settings.userPasswordLabel')}
               </label>
               <input
                 id="new-user-pass"
@@ -567,34 +652,34 @@ export function SettingsPage() {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Initial password"
-                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
               />
             </div>
             <div>
               <label htmlFor="new-user-role" className="block text-xs font-medium text-[#334155] mb-1">
-                Role
+                {t('settings.userRoleLabel')}
               </label>
               <select
                 id="new-user-role"
                 value={newRole}
                 onChange={(e) => setNewRole(e.target.value as UserRole)}
-                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
               >
-                <option value="officer">Land Record Officer</option>
-                <option value="reviewer">Reviewer</option>
-                <option value="administrator">Administrator</option>
+                <option value="officer">{t('role.officer')}</option>
+                <option value="reviewer">{t('role.reviewer')}</option>
+                <option value="administrator">{t('role.administrator')}</option>
               </select>
             </div>
             <div>
               <label htmlFor="new-user-dept" className="block text-xs font-medium text-[#334155] mb-1">
-                Department
+                {t('settings.userDeptLabel')}
               </label>
               <input
                 id="new-user-dept"
                 type="text"
                 value={newDept}
                 onChange={(e) => setNewDept(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white"
+                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
               />
             </div>
             <button
@@ -602,19 +687,19 @@ export function SettingsPage() {
               disabled={creatingUser}
               className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
             >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>{creatingUser ? 'Adding...' : 'Add User'}</span>
+              <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{creatingUser ? 'Adding...' : t('settings.createUserBtn')}</span>
             </button>
           </form>
 
           <div className="overflow-x-auto border-t border-[#E5EAE8] pt-4">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
-                <tr className="border-b border-[#E5EAE8] text-xs font-medium text-[#5A6A79]">
+                <tr className="border-b border-[#E5EAE8] text-xs font-medium text-[#4B5B6B]">
                   <th className="py-2.5 px-3">User</th>
-                  <th className="py-2.5 px-3">Department</th>
+                  <th className="py-2.5 px-3">{t('settings.userDeptLabel')}</th>
                   <th className="py-2.5 px-3">Provider</th>
-                  <th className="py-2.5 px-3">Role</th>
+                  <th className="py-2.5 px-3">{t('settings.userRoleLabel')}</th>
                   <th className="py-2.5 px-3">Created</th>
                   <th className="py-2.5 px-3 text-right">Status</th>
                 </tr>
@@ -624,33 +709,36 @@ export function SettingsPage() {
                   <tr key={u.id}>
                     <td className="py-2.5 px-3">
                       <p className="text-xs font-semibold text-[#0F1D2B]">{u.fullName}</p>
-                      <p className="text-xs text-[#5A6A79]">{u.email}</p>
+                      <p className="text-xs text-[#4B5B6B]">{u.email}</p>
                     </td>
                     <td className="py-2.5 px-3 text-xs text-[#334155]">{u.department}</td>
-                    <td className="py-2.5 px-3 text-xs text-[#5A6A79] capitalize">
+                    <td className="py-2.5 px-3 text-xs text-[#4B5B6B] capitalize">
                       {u.authProvider}
                     </td>
                     <td className="py-2.5 px-3">
+                      <label htmlFor={`user-role-${u.id}`} className="sr-only">
+                        {t('settings.roleForUserLabel', { name: u.fullName })}
+                      </label>
                       <select
-                        aria-label={`Change role for ${u.fullName}`}
+                        id={`user-role-${u.id}`}
                         value={u.role}
                         onChange={(e) =>
                           handleToggleUser(u, { role: e.target.value as UserRole })
                         }
-                        className="px-2 py-1 text-xs border border-[#CBD5E1] rounded bg-white"
+                        className="px-2 py-1 text-xs border border-[#CBD5E1] rounded bg-white text-[#0F1D2B]"
                       >
                         <option value="administrator">{formatRoleLabel('administrator')}</option>
                         <option value="officer">{formatRoleLabel('officer')}</option>
                         <option value="reviewer">{formatRoleLabel('reviewer')}</option>
                       </select>
                     </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-xs text-[#5A6A79]">
+                    <td className="py-2.5 px-3 font-mono tabular-nums text-xs text-[#4B5B6B]">
                       {formatDateTime(u.createdAt)}
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       {!u.isActive && u.authProvider === 'google' ? (
                         <div className="inline-flex items-center justify-end gap-2">
-                          <span className="text-xs font-medium text-[#B45309]">Pending Approval</span>
+                          <span className="text-xs font-medium text-[#9A3412]">Pending Approval</span>
                           <button
                             type="button"
                             disabled={u.id === user?.id}
@@ -681,31 +769,126 @@ export function SettingsPage() {
         </section>
       )}
 
+      {/* Account Password Management (Local Accounts) */}
+      {user?.authProvider === 'local' && (
+        <section className="bg-white border border-[#DCE3E0] rounded-lg p-6 space-y-4">
+          <div className="pb-3 border-b border-[#E5EAE8]">
+            <h3 className="text-sm font-semibold text-[#0F1D2B]">Account Security</h3>
+            <p className="text-xs text-[#4B5B6B] mt-0.5">
+              Update your account password. Changing your password revokes all previously issued
+              sessions across devices.
+            </p>
+          </div>
+          <form
+            onSubmit={handleChangePassword}
+            className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end max-w-2xl"
+          >
+            <div>
+              <label
+                htmlFor="current-password"
+                className="block text-xs font-medium text-[#334155] mb-1"
+              >
+                Current Password
+              </label>
+              <input
+                id="current-password"
+                type="password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="next-password"
+                className="block text-xs font-medium text-[#334155] mb-1"
+              >
+                New Password (min 8)
+              </label>
+              <input
+                id="next-password"
+                type="password"
+                required
+                minLength={8}
+                value={nextPassword}
+                onChange={(e) => setNextPassword(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={changingPassword}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+            >
+              <span>{changingPassword ? 'Updating...' : 'Update Password'}</span>
+            </button>
+          </form>
+        </section>
+      )}
+
       {/* Honest Scope & Future Roadmap Documentation */}
       <section className="bg-white border border-[#DCE3E0] rounded-lg p-6">
         <h3 className="text-sm font-semibold text-[#0F1D2B] pb-3 border-b border-[#E5EAE8]">
-          Implemented Capabilities, Current Limitations & Planned Future Scope
+          Implemented Capabilities, Current Limitations &amp; Planned Future Scope
         </h3>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-6 text-xs text-[#4B5B6B] leading-relaxed">
           <div className="space-y-2">
             <p className="font-semibold text-[#0F1D2B]">Implemented in This Release</p>
             <ul className="list-disc pl-4 space-y-1">
               <li>PostgreSQL relational storage (9 normalized tables) via Drizzle ORM.</li>
-              <li>Quality-adaptive preprocessing for both clear and unclear scans (Laplacian focus detection, Lanczos3 upscaling, median denoise, gamma &amp; percentile ink illumination recovery, deskew, and dual-pass Otsu binarization) preserving originals untouched.</li>
-              <li>Tiered Hybrid OCR routing (Hybrid Tiered fast-path, Local-Only offline mode, or Vision-First) combining local Tesseract.js WASM for clear scans with automatic Vision escalation on unclear scans, non-judicial stamp papers, bilingual sale deeds (बैयनामा / विक्रय-पत्र), scanned 300-DPI PDFs, and DOCX embedded images.</li>
-              <li>Trainable local bilingual Multinomial Naive Bayes document classifier (6 Indian land-record categories, retrainable from verified PostgreSQL records) and JSONL fine-tuning dataset exporter for custom Vision/OCR model training.</li>
-              <li>Bilingual 13-field structured extraction with source traceability and Devanagari numeral normalization.</li>
-              <li>Configurable validation rules, possible vs. confirmed duplicate detection, and confidence-based human verification routing.</li>
-              <li>Role-based access control (Administrator, Land Record Officer, Reviewer) and auditable verification logs.</li>
+              <li>
+                Quality-adaptive preprocessing for both clear and unclear scans (Laplacian focus
+                detection, Lanczos3 upscaling, median denoise, gamma &amp; percentile ink
+                illumination recovery, deskew, and dual-pass Otsu binarization) preserving
+                originals untouched.
+              </li>
+              <li>
+                Tiered Hybrid OCR routing (Hybrid Tiered fast-path, Local-Only offline mode, or
+                Vision-First) combining local Tesseract.js WASM for clear scans with automatic
+                Vision escalation on unclear scans, non-judicial stamp papers, bilingual sale deeds
+                (बैयनामा / विक्रय-पत्र), scanned 300-DPI PDFs, and DOCX embedded images.
+              </li>
+              <li>
+                Trainable local bilingual Multinomial Naive Bayes document classifier (6 Indian
+                land-record categories, retrainable from verified PostgreSQL records) and JSONL
+                fine-tuning dataset exporter for custom Vision/OCR model training.
+              </li>
+              <li>
+                Bilingual 13-field structured extraction with source traceability and Devanagari
+                numeral normalization.
+              </li>
+              <li>
+                Configurable validation rules, possible vs. confirmed duplicate detection, and
+                confidence-based human verification routing.
+              </li>
+              <li>
+                Role-based access control (Administrator, Land Record Officer, Reviewer) and
+                auditable verification logs.
+              </li>
             </ul>
           </div>
           <div className="space-y-2">
-            <p className="font-semibold text-[#0F1D2B]">Known Limitations & Future Scope (Not Yet Implemented)</p>
+            <p className="font-semibold text-[#0F1D2B]">
+              Known Limitations &amp; Future Scope (Not Yet Implemented)
+            </p>
             <ul className="list-disc pl-4 space-y-1">
-              <li>Cursive historical handwriting (HTR) requires specialized transformer handwriting models; low-confidence entries are automatically routed to human verification.</li>
-              <li>Scanned PDF rasterization processes the first 5 pages per document to keep latency bounded.</li>
-              <li>Planned: Additional Indian regional scripts (Marathi Modi, Tamil, Telugu, Kannada, Bengali, Gujarati).</li>
-              <li>Planned: GIS cadastral parcel map overlay, mutation lineage graph analysis, digital signatures (eSign), and state Bhoomi/Bhulekh API bridges.</li>
+              <li>
+                Cursive historical handwriting (HTR) requires specialized transformer handwriting
+                models; low-confidence entries are automatically routed to human verification.
+              </li>
+              <li>
+                Scanned PDF rasterization processes the first 5 pages per document to keep latency
+                bounded.
+              </li>
+              <li>
+                Planned: Additional Indian regional scripts (Marathi Modi, Tamil, Telugu, Kannada,
+                Bengali, Gujarati).
+              </li>
+              <li>
+                Planned: GIS cadastral parcel map overlay, mutation lineage graph analysis, digital
+                signatures (eSign), and state Bhoomi/Bhulekh API bridges.
+              </li>
             </ul>
           </div>
         </div>

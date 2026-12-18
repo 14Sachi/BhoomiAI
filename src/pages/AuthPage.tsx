@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, Shield, UserCheck } from 'lucide-react';
+import { LanguageSwitcher } from '../components/LanguageSwitcher.tsx';
 import { BhoomiLogo } from '../components/StatusText.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useI18n } from '../context/I18nContext.tsx';
 import { ApiError } from '../services/api.ts';
 
 type AuthMode = 'login' | 'bootstrap';
@@ -15,6 +17,7 @@ export function AuthPage() {
     bootstrapAdmin,
     loginWithGoogle,
   } = useAuth();
+  const { t } = useI18n();
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
@@ -75,66 +78,87 @@ export function AuthPage() {
     }
   };
 
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next: AuthMode = mode === 'login' ? 'bootstrap' : 'login';
+      setMode(next);
+      setError(null);
+      document.getElementById(`auth-tab-${next}`)?.focus();
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#F6F8F7] flex flex-col lg:flex-row">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-4 focus:py-2 focus:rounded-md focus:bg-[#0F1D2B] focus:text-white focus:text-sm focus:font-semibold"
+      >
+        {t('common.skipToContent')}
+      </a>
+
       {/* Left Institutional Brief Panel */}
-      <div className="lg:w-[44%] bg-[#14533C] text-white p-8 sm:p-12 flex flex-col justify-between">
+      <aside className="lg:w-[44%] bg-[#14533C] text-white p-8 sm:p-12 flex flex-col justify-between">
         <div>
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-md bg-white/15 flex items-center justify-center border border-white/25">
-              <Shield className="w-5 h-5 text-white" />
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-md bg-white/15 flex items-center justify-center border border-white/25">
+                <Shield className="w-5 h-5 text-white" aria-hidden="true" />
+              </div>
+              <span className="font-display text-xl font-bold tracking-tight">
+                {t('common.brandName')}
+              </span>
             </div>
-            <span className="font-display text-xl font-bold tracking-tight">BhoomiAI</span>
+            <LanguageSwitcher variant="dark" />
           </div>
 
-          <h1 className="mt-10 text-3xl sm:text-4xl font-bold tracking-tight leading-tight text-white">
-            Intelligent Land Record Digitization and Validation
+          <p className="mt-8 text-xs font-semibold uppercase tracking-wider text-[#C4DFD3]">
+            {t('auth.authorityBadge')}
+          </p>
+          <h1 className="mt-2 text-3xl sm:text-4xl font-bold tracking-tight leading-tight text-white">
+            {t('auth.heroTitle')}
           </h1>
           <p className="mt-4 text-sm sm:text-base text-[#D3E6DD] leading-relaxed max-w-lg">
-            Centralized document-processing platform for Indian land administration. Convert scanned
-            Khatauni, Jamabandi, and Form 7/12 extracts into structured, validated, and auditable
-            digital records with officer-in-the-loop verification.
+            {t('auth.heroDesc')}
           </p>
 
-          <div className="mt-10 space-y-5 border-t border-white/15 pt-8 text-sm">
-            <div>
-              <h2 className="font-semibold text-white">Administrator</h2>
-              <p className="mt-0.5 text-[#C4DFD3]">
-                Manages authorized officers, validation thresholds, system settings, and full audit logs.
-              </p>
-            </div>
-            <div>
-              <h2 className="font-semibold text-white">Land Record Officer</h2>
-              <p className="mt-0.5 text-[#C4DFD3]">
-                Uploads scanned land records, inspects OCR output, corrects fields, and verifies records.
-              </p>
-            </div>
-            <div>
-              <h2 className="font-semibold text-white">Reviewer</h2>
-              <p className="mt-0.5 text-[#C4DFD3]">
-                Audits flagged, duplicate-risk, and low-confidence extractions against source scans.
-              </p>
-            </div>
-          </div>
+          <ul className="mt-8 space-y-2.5 text-sm text-[#D3E6DD] border-t border-white/15 pt-6 list-disc pl-5">
+            <li>{t('auth.bullet1')}</li>
+            <li>{t('auth.bullet2')}</li>
+            <li>{t('auth.bullet3')}</li>
+          </ul>
         </div>
 
-        <p className="mt-10 text-xs text-[#A7CEBD] leading-relaxed border-t border-white/15 pt-5">
-          Notice: BhoomiAI assists official verification workflows and does not independently
-          establish legal ownership of land parcels.
+        <p className="mt-10 text-xs text-[#D3E6DD] leading-relaxed border-t border-white/15 pt-5">
+          {t('auth.footerNote')}
         </p>
-      </div>
+      </aside>
 
       {/* Right Authentication Form Panel */}
-      <div className="flex-1 flex items-center justify-center p-6 sm:p-12">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex-1 flex items-center justify-center p-6 sm:p-12 focus:outline-none"
+      >
         <div className="w-full max-w-md bg-white border border-[#DCE3E0] rounded-lg p-6 sm:p-8">
-          <div className="lg:hidden mb-6">
+          <div className="lg:hidden mb-6 flex items-center justify-between gap-3">
             <BhoomiLogo />
+            <LanguageSwitcher variant="light" />
           </div>
 
           {(!authStatus || !authStatus.hasAdmin) && (
-            <div className="flex items-center gap-1 p-1 bg-[#F1F5F3] rounded-md mb-6">
+            <div
+              role="tablist"
+              aria-label="Authentication Mode"
+              className="flex items-center gap-1 p-1 bg-[#F1F5F3] rounded-md mb-6"
+            >
               <button
+                id="auth-tab-login"
                 type="button"
+                role="tab"
+                aria-selected={mode === 'login'}
+                tabIndex={mode === 'login' ? 0 : -1}
+                onKeyDown={handleTabKeyDown}
                 onClick={() => {
                   setMode('login');
                   setError(null);
@@ -145,10 +169,15 @@ export function AuthPage() {
                     : 'text-[#4B5B6B] hover:text-[#0F1D2B]'
                 }`}
               >
-                Sign In
+                {t('auth.tabSignIn')}
               </button>
               <button
+                id="auth-tab-bootstrap"
                 type="button"
+                role="tab"
+                aria-selected={mode === 'bootstrap'}
+                tabIndex={mode === 'bootstrap' ? 0 : -1}
+                onKeyDown={handleTabKeyDown}
                 onClick={() => {
                   setMode('bootstrap');
                   setError(null);
@@ -159,20 +188,16 @@ export function AuthPage() {
                     : 'text-[#4B5B6B] hover:text-[#0F1D2B]'
                 }`}
               >
-                Admin Setup
+                {t('auth.tabBootstrap')}
               </button>
             </div>
           )}
 
           <h2 className="text-xl font-bold text-[#0F1D2B]">
-            {mode === 'bootstrap'
-              ? 'First-Run Administrator Setup'
-              : 'Authorized Officer Sign In'}
+            {mode === 'bootstrap' ? t('auth.formHeadingBootstrap') : t('auth.formHeadingSignIn')}
           </h2>
-          <p className="mt-1.5 text-sm text-[#5A6A79]">
-            {mode === 'bootstrap'
-              ? 'Claim the initial Administrator account to initialize the workspace and process the starter bilingual sample records.'
-              : 'Sign in with your department credentials or verified Google account.'}
+          <p className="mt-1.5 text-sm text-[#4B5B6B]">
+            {mode === 'bootstrap' ? t('auth.formSubBootstrap') : t('auth.formSubSignIn')}
           </p>
 
           {pendingApprovalMessage && (
@@ -201,7 +226,7 @@ export function AuthPage() {
                   htmlFor="auth-fullname"
                   className="block text-xs font-medium text-[#334155] mb-1"
                 >
-                  Full Name
+                  {t('auth.fullNameLabel')}
                 </label>
                 <input
                   id="auth-fullname"
@@ -220,7 +245,7 @@ export function AuthPage() {
                 htmlFor="auth-email"
                 className="block text-xs font-medium text-[#334155] mb-1"
               >
-                Official Email Address
+                {t('auth.emailLabel')}
               </label>
               <input
                 id="auth-email"
@@ -238,7 +263,7 @@ export function AuthPage() {
                 htmlFor="auth-password"
                 className="block text-xs font-medium text-[#334155] mb-1"
               >
-                Password {mode !== 'login' && '(minimum 8 characters)'}
+                {t('auth.passwordLabel')} {mode !== 'login' && '(minimum 8 characters)'}
               </label>
               <input
                 id="auth-password"
@@ -258,7 +283,7 @@ export function AuthPage() {
                   htmlFor="auth-department"
                   className="block text-xs font-medium text-[#334155] mb-1"
                 >
-                  Department / Tehsil Office
+                  {t('auth.departmentLabel')}
                 </label>
                 <input
                   id="auth-department"
@@ -276,7 +301,7 @@ export function AuthPage() {
                   htmlFor="auth-passcode"
                   className="block text-xs font-medium text-[#334155] mb-1"
                 >
-                  Server Administrator Passcode
+                  {t('auth.passcodeLabel')}
                 </label>
                 <input
                   id="auth-passcode"
@@ -284,7 +309,7 @@ export function AuthPage() {
                   required
                   value={adminPasscode}
                   onChange={(e) => setAdminPasscode(e.target.value)}
-                  placeholder="Configured BHOOMI_ADMIN_PASSCODE"
+                  placeholder={t('auth.passcodePlaceholder')}
                   className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
                 />
               </div>
@@ -297,13 +322,13 @@ export function AuthPage() {
             >
               {mode === 'bootstrap' ? (
                 <>
-                  <UserCheck className="w-4 h-4" />
-                  <span>{submitting ? 'Setting Up Workspace...' : 'Create Administrator & Initialize'}</span>
+                  <UserCheck className="w-4 h-4" aria-hidden="true" />
+                  <span>{submitting ? t('auth.working') : t('auth.submitBootstrap')}</span>
                 </>
               ) : (
                 <>
-                  <Lock className="w-4 h-4" />
-                  <span>{submitting ? 'Signing In...' : 'Sign In'}</span>
+                  <Lock className="w-4 h-4" aria-hidden="true" />
+                  <span>{submitting ? t('auth.working') : t('auth.submitSignIn')}</span>
                 </>
               )}
             </button>
@@ -311,7 +336,7 @@ export function AuthPage() {
 
           <div className="my-5 flex items-center gap-3">
             <div className="flex-1 h-px bg-[#E5EAE8]" />
-            <span className="text-xs text-[#64748B]">or</span>
+            <span className="text-xs text-[#4B5B6B]">{t('auth.orSeparator')}</span>
             <div className="flex-1 h-px bg-[#E5EAE8]" />
           </div>
 
@@ -321,10 +346,10 @@ export function AuthPage() {
             onClick={handleGoogleSignIn}
             className="w-full px-4 py-2.5 text-sm font-medium text-[#0F1D2B] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
           >
-            Continue with Google (Firebase Auth)
+            {submitting ? t('auth.googleConnecting') : t('auth.googleSignIn')}
           </button>
         </div>
-      </div>
+      </main>
     </div>
   );
 }

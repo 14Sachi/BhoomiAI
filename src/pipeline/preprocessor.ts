@@ -7,6 +7,8 @@ export interface PreprocessOutput {
   processedFilePath: string | null;
   processedFilename: string | null;
   secondaryBinarizedPath?: string | null;
+  processedBuffer?: Buffer | null;
+  secondaryBinarizedBuffer?: Buffer | null;
   metadata: PreprocessingMetadata;
 }
 
@@ -144,10 +146,12 @@ async function estimateSkewDegrees(inputBuffer: Buffer): Promise<number> {
  */
 export async function preprocessImageBuffer(
   inputBuffer: Buffer,
-  processedDir: string,
+  processedDir: string | null,
   outputBasename: string,
 ): Promise<PreprocessOutput> {
-  await fs.mkdir(processedDir, { recursive: true });
+  if (processedDir) {
+    await fs.mkdir(processedDir, { recursive: true });
+  }
 
   const baseImage = sharp(inputBuffer).rotate();
   const [meta, stats] = await Promise.all([baseImage.metadata(), baseImage.stats()]);
@@ -240,13 +244,16 @@ export async function preprocessImageBuffer(
   }
 
   const processedFilename = `${outputBasename}-processed.png`;
-  const processedFilePath = path.join(processedDir, processedFilename);
+  const processedFilePath = processedDir ? path.join(processedDir, processedFilename) : null;
   const enhancedBuffer = await pipeline.png({ compressionLevel: 6 }).toBuffer();
-  await fs.writeFile(processedFilePath, enhancedBuffer);
+  if (processedFilePath) {
+    await fs.writeFile(processedFilePath, enhancedBuffer);
+  }
   const outMeta = await sharp(enhancedBuffer).metadata();
 
   // 6. Generate secondary Otsu adaptive-binarized variant for dual-pass OCR on unclear/low-contrast images
   let secondaryBinarizedPath: string | null = null;
+  let secondaryBinarizedBuffer: Buffer | null = null;
   if (isUnclear || contrastStd < 58) {
     const rawGray = await sharp(enhancedBuffer).grayscale().raw().toBuffer();
     const outStats = await sharp(enhancedBuffer).stats();
@@ -257,12 +264,15 @@ export async function preprocessImageBuffer(
     if (outMean > 170 && otsu > outMean - Math.max(12, outStd * 0.4)) {
       otsu = Math.max(80, Math.round(outMean - Math.max(18, outStd * 0.7)));
     }
-    const binFilename = `${outputBasename}-binarized.png`;
-    secondaryBinarizedPath = path.join(processedDir, binFilename);
-    await sharp(enhancedBuffer)
+    secondaryBinarizedBuffer = await sharp(enhancedBuffer)
       .threshold(otsu)
       .png({ compressionLevel: 6 })
-      .toFile(secondaryBinarizedPath);
+      .toBuffer();
+    if (processedDir) {
+      const binFilename = `${outputBasename}-binarized.png`;
+      secondaryBinarizedPath = path.join(processedDir, binFilename);
+      await fs.writeFile(secondaryBinarizedPath, secondaryBinarizedBuffer);
+    }
     operations.push(`otsu_binarization_variant_t${otsu}`);
   }
 
@@ -270,6 +280,8 @@ export async function preprocessImageBuffer(
     processedFilePath,
     processedFilename,
     secondaryBinarizedPath,
+    processedBuffer: enhancedBuffer,
+    secondaryBinarizedBuffer,
     metadata: {
       applied: true,
       engine: 'sharp-libvips-cv (adaptive clear/unclear restoration profile)',
@@ -295,17 +307,19 @@ export async function preprocessImageBuffer(
  * Entry point for standalone uploaded files.
  * For PDFs and DOCX files, rasterization and embedded-image preprocessing are invoked inside ocrEngine.
  */
-export async function preprocessDocument(
-  originalFilePath: string,
-  processedDir: string,
+export async function preprocessDocumentBuffer(
+  inputBuffer: Buffer,
   documentType: DocumentType,
   outputBasename: string,
+  processedDir: string | null = null,
 ): Promise<PreprocessOutput> {
   if (documentType !== 'scanned_image') {
     return {
       processedFilePath: null,
       processedFilename: null,
       secondaryBinarizedPath: null,
+      processedBuffer: null,
+      secondaryBinarizedBuffer: null,
       metadata: {
         applied: false,
         engine: 'deferred',
@@ -318,6 +332,23 @@ export async function preprocessDocument(
               : 'DOCX document will extract typed text and automatically restore + OCR any embedded clear or unclear images.',
       },
     };
+  }
+
+  return preprocessImageBuffer(inputBuffer, processedDir, outputBasename);
+}
+
+/**
+ * Entry point for standalone uploaded files.
+ * For PDFs and DOCX files, rasterization and embedded-image preprocessing are invoked inside ocrEngine.
+ */
+export async function preprocessDocument(
+  originalFilePath: string,
+  processedDir: string,
+  documentType: DocumentType,
+  outputBasename: string,
+): Promise<PreprocessOutput> {
+  if (documentType !== 'scanned_image') {
+    return preprocessDocumentBuffer(Buffer.alloc(0), documentType, outputBasename, processedDir);
   }
 
   const inputBuffer = await fs.readFile(originalFilePath);

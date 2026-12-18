@@ -16,6 +16,7 @@ import {
   formatBytes,
   formatDateTime,
 } from '../components/StatusText.tsx';
+import { useI18n } from '../context/I18nContext.tsx';
 import { bhoomiApi } from '../services/api.ts';
 import type { OcrRoutingMode } from '../types/bhoomi.ts';
 
@@ -31,6 +32,7 @@ interface QueuedFile {
 }
 
 export function UploadPage() {
+  const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [queued, setQueued] = useState<QueuedFile[]>([]);
   const [languageHint, setLanguageHint] = useState<'eng' | 'hin' | 'eng+hin'>('eng+hin');
@@ -158,12 +160,8 @@ export function UploadPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-[#0F1D2B]">Document Intake & OCR Processing</h2>
-          <p className="text-sm text-[#5A6A79] mt-0.5">
-            Upload clear or unclear land-record scans, digital or scanned PDFs, Word DOCX files with
-            embedded scans, or text extracts for adaptive image restoration, Tesseract OCR,
-            bilingual extraction, and validation.
-          </p>
+          <h2 className="text-xl font-bold text-[#0F1D2B]">{t('upload.title')}</h2>
+          <p className="text-sm text-[#4B5B6B] mt-0.5">{t('upload.subtitle')}</p>
         </div>
         <button
           type="button"
@@ -171,8 +169,8 @@ export function UploadPage() {
           onClick={handleLoadSamples}
           className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#14533C] bg-white border border-[#14533C] hover:bg-[#EBF3EF] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
         >
-          <FilePlus2 className="w-3.5 h-3.5" />
-          <span>{loadingSamples ? 'Processing 6 Samples...' : 'Process Sample Land-Record Batch'}</span>
+          <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>{loadingSamples ? t('upload.loadingSamples') : t('upload.loadSamples')}</span>
         </button>
       </div>
 
@@ -181,19 +179,22 @@ export function UploadPage() {
           role="alert"
           className="p-3.5 rounded-md bg-[#FEF2F2] border border-[#FECACA] text-sm text-[#991B1B] flex items-start gap-2.5"
         >
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
 
       {sampleNotice && (
-        <div className="p-3.5 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] text-sm text-[#166534] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div
+          role="status"
+          className="p-3.5 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] text-sm text-[#166534] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+        >
           <span className="flex items-start gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{sampleNotice}</span>
           </span>
           <Link to="/verification" className="text-xs font-semibold underline whitespace-nowrap">
-            Open Verification Queue →
+            {t('common.reviewQueueBtn')}
           </Link>
         </div>
       )}
@@ -201,7 +202,6 @@ export function UploadPage() {
       {/* Upload Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 bg-white border border-[#DCE3E0] rounded-lg p-6 space-y-5">
-          {/* Drag & Drop Target */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -221,13 +221,13 @@ export function UploadPage() {
           >
             <Upload className="w-8 h-8 text-[#14533C] mx-auto" aria-hidden="true" />
             <p className="mt-3 text-sm font-semibold text-[#0F1D2B]">
-              Drag and drop land-record documents here
+              {t('upload.dropzoneTitle')}
             </p>
-            <p className="mt-1 text-xs text-[#5A6A79]">
-              Supported formats: JPG, JPEG, PNG, WEBP, BMP, TIFF, PDF (digital &amp; scanned), DOCX
-              (text &amp; embedded images), TXT · Up to 15 MB per file · Max 5 files per batch
-            </p>
+            <p className="mt-1 text-xs text-[#4B5B6B]">{t('upload.dropzoneHelp')}</p>
             <div className="mt-4">
+              <label htmlFor="document-file-input" className="sr-only">
+                {t('upload.fileInputLabel')}
+              </label>
               <input
                 ref={inputRef}
                 type="file"
@@ -245,19 +245,18 @@ export function UploadPage() {
                 onClick={() => inputRef.current?.click()}
                 className="px-4 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors whitespace-nowrap"
               >
-                Browse Files
+                {t('upload.dropzoneBrowse')}
               </button>
             </div>
           </div>
 
-          {/* Language Hint & Action Bar */}
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-2 border-t border-[#E5EAE8]">
             <div>
               <label
                 htmlFor="ocr-language-select"
                 className="block text-xs font-medium text-[#334155] mb-1"
               >
-                OCR Language Profile
+                {t('upload.languageLabel')}
               </label>
               <select
                 id="ocr-language-select"
@@ -265,9 +264,9 @@ export function UploadPage() {
                 onChange={(e) => setLanguageHint(e.target.value as 'eng' | 'hin' | 'eng+hin')}
                 className="px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
               >
-                <option value="eng+hin">Bilingual — English + Hindi (Devanagari)</option>
-                <option value="eng">English Only</option>
-                <option value="hin">Hindi (Devanagari) Only</option>
+                <option value="eng+hin">{t('upload.langBilingual')}</option>
+                <option value="eng">{t('upload.langEnglish')}</option>
+                <option value="hin">{t('upload.langHindi')}</option>
               </select>
             </div>
 
@@ -278,19 +277,25 @@ export function UploadPage() {
               className="px-5 py-2.5 text-sm font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
             >
               {uploading
-                ? `Processing Pipeline (${progress}%)...`
-                : `Upload & Process ${validFiles.length > 0 ? `(${validFiles.length})` : ''}`}
+                ? t('upload.uploading', { percent: progress })
+                : `${t('upload.runPipeline')}${validFiles.length > 0 ? ` (${validFiles.length})` : ''}`}
             </button>
           </div>
 
-          {/* Upload Progress Bar */}
           {uploading && (
             <div className="space-y-1.5" aria-live="polite">
               <div className="flex items-center justify-between text-xs text-[#4B5B6B]">
-                <span>Running preprocessing, OCR, bilingual extraction, and duplicate validation...</span>
+                <span>{t('upload.uploading', { percent: progress })}</span>
                 <span className="font-mono tabular-nums">{progress}%</span>
               </div>
-              <div className="w-full h-2 bg-[#E5EAE8] rounded-full overflow-hidden">
+              <div
+                role="progressbar"
+                aria-label="Document upload and pipeline progress"
+                aria-valuenow={progress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="w-full h-2 bg-[#E5EAE8] rounded-full overflow-hidden"
+              >
                 <div
                   className="h-full bg-[#14533C] transition-all duration-200"
                   style={{ width: `${progress}%` }}
@@ -299,11 +304,10 @@ export function UploadPage() {
             </div>
           )}
 
-          {/* Selected Files Queue */}
           {queued.length > 0 && (
             <div className="pt-2 border-t border-[#E5EAE8]">
               <h3 className="text-xs font-semibold text-[#334155] mb-2">
-                Selected Files ({queued.length})
+                {t('upload.queuedFiles', { count: queued.length })}
               </h3>
               <ul className="divide-y divide-[#E5EAE8]">
                 {queued.map((item) => (
@@ -318,9 +322,9 @@ export function UploadPage() {
                       ) : (
                         <div className="w-11 h-11 rounded bg-[#F1F5F3] border border-[#DCE3E0] flex items-center justify-center shrink-0">
                           {item.file.type.startsWith('image/') ? (
-                            <ImageIcon className="w-5 h-5 text-[#5A6A79]" />
+                            <ImageIcon className="w-5 h-5 text-[#4B5B6B]" aria-hidden="true" />
                           ) : (
-                            <FileText className="w-5 h-5 text-[#5A6A79]" />
+                            <FileText className="w-5 h-5 text-[#4B5B6B]" aria-hidden="true" />
                           )}
                         </div>
                       )}
@@ -328,7 +332,7 @@ export function UploadPage() {
                         <p className="text-sm font-medium text-[#0F1D2B] truncate">
                           {item.file.name}
                         </p>
-                        <p className="text-xs text-[#5A6A79] font-mono tabular-nums">
+                        <p className="text-xs text-[#4B5B6B] font-mono tabular-nums">
                           {formatBytes(item.file.size)} · {item.file.type || 'document'}
                         </p>
                         {item.validationError && (
@@ -339,10 +343,10 @@ export function UploadPage() {
                     <button
                       type="button"
                       onClick={() => removeQueued(item.id)}
-                      aria-label={`Remove ${item.file.name}`}
-                      className="p-2 text-[#64748B] hover:text-[#B91C1C] rounded-md"
+                      aria-label={t('upload.removeFile', { filename: item.file.name })}
+                      className="p-2 text-[#4B5B6B] hover:text-[#B91C1C] rounded-md"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
                     </button>
                   </li>
                 ))}
@@ -355,7 +359,7 @@ export function UploadPage() {
         <aside className="bg-white border border-[#DCE3E0] rounded-lg p-5 space-y-4 text-xs text-[#4B5B6B] leading-relaxed">
           <h3 className="text-sm font-semibold text-[#0F1D2B]">Processing Guarantees</h3>
           <div className="p-3 rounded-md bg-[#FAFBFB] border border-[#E5EAE8]">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-[#5A6A79]">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-[#4B5B6B]">
               Active OCR Routing Mode
             </p>
             <p className="mt-1 text-xs font-semibold text-[#14533C]">
@@ -373,23 +377,21 @@ export function UploadPage() {
                 Every uploaded file is archived untouched. Scans are assessed for blur, contrast,
                 resolution, and skew, restored via adaptive upscaling and percentile ink recovery,
                 and routed through local Tesseract WASM first or escalated to bilingual multimodal
-                OCR for stamp papers, sale deeds, Khatauni, and Form 7/12 extracts.
+                OCR.
               </p>
             </div>
             <div className="pt-3 border-t border-[#E5EAE8]">
               <p className="font-semibold text-[#0F1D2B]">Digital &amp; Scanned PDFs</p>
               <p className="mt-0.5">
-                PDFs with embedded text are parsed directly via PDF.js. Scanned or image-only PDFs
-                are automatically rasterized at 300 DPI (up to 5 pages), restored, and processed
-                through bilingual vision OCR.
+                PDFs with embedded text are parsed directly via PDF.js. Scanned PDFs are rasterized
+                at 300 DPI (up to 5 pages), restored, and processed through bilingual OCR.
               </p>
             </div>
             <div className="pt-3 border-t border-[#E5EAE8]">
               <p className="font-semibold text-[#0F1D2B]">Word DOCX &amp; Zero Fabrication</p>
               <p className="mt-0.5">
-                DOCX uploads extract both typed text and embedded images inside the document. Fields
-                absent from a page (such as Page-2 property schedules) are strictly marked Not Found
-                and routed for officer verification rather than guessed.
+                DOCX uploads extract both typed text and embedded images. Fields absent from a page
+                are marked Not Found and routed for officer verification rather than guessed.
               </p>
             </div>
           </div>
@@ -400,20 +402,20 @@ export function UploadPage() {
       {results.length > 0 && (
         <section className="bg-white border border-[#DCE3E0] rounded-lg overflow-hidden">
           <div className="px-5 py-4 border-b border-[#E5EAE8]">
-            <h3 className="text-sm font-semibold text-[#0F1D2B]">Latest Batch Processing Results</h3>
+            <h3 className="text-sm font-semibold text-[#0F1D2B]">{t('upload.resultsTitle')}</h3>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
-                <tr className="border-b border-[#E5EAE8] bg-[#FAFBFB] text-xs font-medium text-[#5A6A79]">
-                  <th className="py-3 px-4">Original Filename</th>
-                  <th className="py-3 px-4">Type & Size</th>
-                  <th className="py-3 px-4">Uploaded</th>
-                  <th className="py-3 px-4">OCR Status</th>
-                  <th className="py-3 px-4">Confidence</th>
-                  <th className="py-3 px-4">Validation</th>
-                  <th className="py-3 px-4">Routing</th>
-                  <th className="py-3 px-4 text-right">Action</th>
+                <tr className="border-b border-[#E5EAE8] bg-[#FAFBFB] text-xs font-medium text-[#4B5B6B]">
+                  <th className="py-3 px-4">{t('detail.originalFilename')}</th>
+                  <th className="py-3 px-4">{t('detail.fileTypeSize')}</th>
+                  <th className="py-3 px-4">{t('history.colUploaded')}</th>
+                  <th className="py-3 px-4">{t('history.colOcr')}</th>
+                  <th className="py-3 px-4">{t('queue.colConfidence')}</th>
+                  <th className="py-3 px-4">{t('queue.colValidation')}</th>
+                  <th className="py-3 px-4">{t('queue.colStatus')}</th>
+                  <th className="py-3 px-4 text-right">{t('queue.colAction')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5EAE8]">
@@ -427,12 +429,12 @@ export function UploadPage() {
                         </p>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-xs text-[#5A6A79] font-mono tabular-nums whitespace-nowrap">
+                    <td className="py-3 px-4 text-xs text-[#4B5B6B] font-mono tabular-nums whitespace-nowrap">
                       {item.accepted
                         ? `${item.documentType} · ${formatBytes(item.fileSizeBytes)}`
-                        : 'Rejected'}
+                        : t('status.rejected')}
                     </td>
-                    <td className="py-3 px-4 text-xs text-[#5A6A79] font-mono tabular-nums whitespace-nowrap">
+                    <td className="py-3 px-4 text-xs text-[#4B5B6B] font-mono tabular-nums whitespace-nowrap">
                       {item.uploadedAt ? formatDateTime(item.uploadedAt) : '—'}
                     </td>
                     <td className="py-3 px-4 text-xs text-[#334155] whitespace-nowrap">
@@ -445,6 +447,7 @@ export function UploadPage() {
                         <ConfidenceText
                           score={item.overallConfidence ?? 0}
                           tier={item.confidenceTier}
+                          isIncomplete={Boolean(item.isIncomplete)}
                         />
                       ) : (
                         '—'
@@ -470,10 +473,10 @@ export function UploadPage() {
                           to={`/verification/${item.landRecordId}`}
                           className="text-xs font-medium text-[#14533C] hover:underline"
                         >
-                          Inspect / Verify →
+                          {t('upload.openWorkspace')}
                         </Link>
                       ) : (
-                        <span className="text-xs text-[#94A3B8]">—</span>
+                        <span className="text-xs text-[#526271]">—</span>
                       )}
                     </td>
                   </tr>

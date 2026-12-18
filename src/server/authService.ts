@@ -7,6 +7,7 @@ import { users } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
 import type { AuthUser, UserRole } from '../types/bhoomi.ts';
 
+export const SESSION_COOKIE_NAME = 'bhoomi_session';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const SCRYPT_KEYLEN = 64;
 const DUMMY_SCRYPT_SALT = 'bhoomi-dummy-scrypt-salt-constant';
@@ -34,11 +35,34 @@ const scryptAsync = promisify(crypto.scrypt) as (
   keylen: number,
 ) => Promise<Buffer>;
 
-// Session signing key kept exclusively in server memory / env (never exposed to clients)
-const SESSION_SIGNING_KEY =
-  process.env['SESSION_SECRET'] && process.env['SESSION_SECRET'].length >= 32
-    ? process.env['SESSION_SECRET']
-    : crypto.randomBytes(32).toString('hex');
+let devFallbackSessionKey: string | null = null;
+
+/**
+ * Resolves the HMAC session signing key.
+ * In production, refuses to start unless SESSION_SECRET is configured with >= 32 characters.
+ * In non-production, falls back to an ephemeral in-memory random 32-byte hex secret.
+ */
+export function resolveSessionSecret(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const configured = env['SESSION_SECRET'];
+  const isProd = (env['NODE_ENV'] || '').trim().toLowerCase() === 'production';
+
+  if (configured && configured.trim().length >= 32) {
+    return configured;
+  }
+
+  if (isProd) {
+    throw new Error(
+      'SESSION_SECRET environment variable must be set and at least 32 characters long in production.',
+    );
+  }
+
+  if (!devFallbackSessionKey) {
+    devFallbackSessionKey = crypto.randomBytes(32).toString('hex');
+  }
+  return devFallbackSessionKey;
+}
 
 export async function hashPassword(plainPassword: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -63,23 +87,30 @@ export async function verifyPassword(
   return crypto.timingSafeEqual(derived, expected);
 }
 
-interface SessionPayload {
+export interface SessionPayload {
   userId: number;
   uid: string;
   role: UserRole;
+  tokenVersion: number;
   exp: number;
 }
 
-export function createSessionToken(user: { id: number; uid: string; role: UserRole }): string {
+export function createSessionToken(user: {
+  id: number;
+  uid: string;
+  role: UserRole;
+  tokenVersion: number;
+}): string {
   const payload: SessionPayload = {
     userId: user.id,
     uid: user.uid,
     role: user.role,
+    tokenVersion: user.tokenVersion,
     exp: Date.now() + TOKEN_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
   const sig = crypto
-    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .createHmac('sha256', resolveSessionSecret(process.env))
     .update(encoded)
     .digest('base64url');
   return `bhoomi.${encoded}.${sig}`;
@@ -91,7 +122,7 @@ export function verifySessionToken(token: string): SessionPayload | null {
   if (parts.length !== 3) return null;
   const [, encoded, sig] = parts;
   const expectedSig = crypto
-    .createHmac('sha256', SESSION_SIGNING_KEY)
+    .createHmac('sha256', resolveSessionSecret(process.env))
     .update(encoded)
     .digest('base64url');
   const sigBuf = Buffer.from(sig);
@@ -101,7 +132,14 @@ export function verifySessionToken(token: string): SessionPayload | null {
   }
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8')) as SessionPayload;
-    if (!parsed || typeof parsed.userId !== 'number' || typeof parsed.exp !== 'number') {
+    if (
+      !parsed ||
+      typeof parsed.userId !== 'number' ||
+      typeof parsed.exp !== 'number' ||
+      typeof parsed.tokenVersion !== 'number' ||
+      !Number.isInteger(parsed.tokenVersion) ||
+      parsed.tokenVersion < 0
+    ) {
       return null;
     }
     if (Date.now() > parsed.exp) return null;
@@ -109,6 +147,48 @@ export function verifySessionToken(token: string): SessionPayload | null {
   } catch {
     return null;
   }
+}
+
+export function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  if (!cookieHeader) return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const rawVal = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(rawVal);
+    } catch {
+      cookies[key] = rawVal;
+    }
+  }
+  return cookies;
+}
+
+export function setSessionCookie(
+  res: Response,
+  user: { id: number; uid: string; role: UserRole; tokenVersion: number },
+): string {
+  const token = createSessionToken(user);
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'strict',
+    path: '/',
+    maxAge: TOKEN_TTL_MS,
+  });
+  return token;
+}
+
+export function clearSessionCookie(res: Response): void {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'strict',
+    path: '/',
+  });
 }
 
 export function serializeUser(row: typeof users.$inferSelect): AuthUser {
@@ -130,7 +210,7 @@ export async function upsertGoogleUser(decoded: {
   email?: string;
   email_verified?: boolean;
   name?: string;
-}): Promise<AuthUser> {
+}): Promise<{ user: AuthUser; tokenVersion: number }> {
   if (decoded.email_verified !== true || !decoded.email || !decoded.email.trim()) {
     throw new GoogleAuthError(
       403,
@@ -159,7 +239,7 @@ export async function upsertGoogleUser(decoded: {
       .set({ email, fullName, updatedAt: new Date() })
       .where(eq(users.id, existingByUid[0].id))
       .returning();
-    return serializeUser(updated);
+    return { user: serializeUser(updated), tokenVersion: updated.tokenVersion };
   }
 
   // Never auto-link a Google identity to an existing account by email
@@ -191,10 +271,11 @@ export async function upsertGoogleUser(decoded: {
       })
       .returning();
 
-    return serializeUser(created);
+    return { user: serializeUser(created), tokenVersion: created.tokenVersion };
   } catch (err) {
-    const pgCode = (err as { code?: string; cause?: { code?: string } })?.code
-      ?? (err as { cause?: { code?: string } })?.cause?.code;
+    const pgCode =
+      (err as { code?: string; cause?: { code?: string } })?.code ??
+      (err as { cause?: { code?: string } })?.cause?.code;
     if (pgCode === '23505') {
       throw new GoogleAuthError(
         409,
@@ -215,47 +296,57 @@ export async function requireAuth(
   res: Response,
   next: NextFunction,
 ): Promise<void> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required. Missing Bearer token.' });
-    return;
-  }
-
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Authentication required. Empty token.' });
-    return;
-  }
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME]?.trim();
 
   try {
-    // 1. Local HMAC session token (Officer / Reviewer / Admin email+password sessions)
-    if (token.startsWith('bhoomi.')) {
-      const payload = verifySessionToken(token);
+    // 1. Primary path: HttpOnly signed session cookie
+    if (cookieToken) {
+      const payload = verifySessionToken(cookieToken);
       if (!payload) {
         res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
         return;
       }
+
       const rows = await db.select().from(users).where(eq(users.id, payload.userId)).limit(1);
       if (rows.length === 0 || !rows[0].isActive) {
         res.status(401).json({ error: 'Account is inactive or not found.' });
         return;
       }
+
+      if (rows[0].tokenVersion !== payload.tokenVersion) {
+        res.status(401).json({ error: 'Session has been revoked. Please sign in again.' });
+        return;
+      }
+
       req.authUser = serializeUser(rows[0]);
       next();
       return;
     }
 
-    // 2. Firebase Auth ID Token (Google Sign-In verified cryptographically via firebase-admin)
-    const decoded = await adminAuth.verifyIdToken(token);
-    const syncedUser = await upsertGoogleUser(decoded);
-    if (!syncedUser.isActive) {
+    // 2. Fallback path strictly for initial Firebase ID token verification (not local session tokens)
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const bearerToken = authHeader.slice('Bearer '.length).trim();
+    if (!bearerToken || bearerToken.startsWith('bhoomi.')) {
+      res.status(401).json({ error: 'Authentication required. Session cookie is missing.' });
+      return;
+    }
+
+    const decoded = await adminAuth.verifyIdToken(bearerToken);
+    const synced = await upsertGoogleUser(decoded);
+    if (!synced.user.isActive) {
       res.status(403).json({
         error: 'Your account is pending administrator approval or has been deactivated.',
         code: 'PENDING_APPROVAL',
       });
       return;
     }
-    req.authUser = syncedUser;
+    req.authUser = synced.user;
     next();
   } catch (error) {
     if (error instanceof GoogleAuthError) {

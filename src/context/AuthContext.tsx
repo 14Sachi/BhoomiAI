@@ -1,13 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { firebaseAuth, signInWithGooglePopup, signOutFirebase } from '../lib/firebase.ts';
-import {
-  ApiError,
-  bhoomiApi,
-  clearAuthSession,
-  setFirebaseAuthMode,
-  setLocalSessionToken,
-} from '../services/api.ts';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { ApiError, bhoomiApi } from '../services/api.ts';
 import type { AuthUser } from '../types/bhoomi.ts';
 
 interface AuthContextValue {
@@ -35,6 +27,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [pendingApprovalMessage, setPendingApprovalMessage] = useState<string | null>(null);
+  const firebaseInitializedRef = useRef(false);
   const [authStatus, setAuthStatus] = useState<{
     hasUsers: boolean;
     hasAdmin: boolean;
@@ -55,40 +48,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refreshAuthStatus();
+    let cancelled = false;
 
-    if (!firebaseAuth) {
-      setLoading(false);
-      return;
-    }
-
-    const unsubscribe = onAuthStateChanged(firebaseAuth, async (fbUser) => {
-      if (fbUser) {
-        try {
-          setFirebaseAuthMode(true);
-          const idToken = await fbUser.getIdToken();
-          const res = await bhoomiApi.exchangeGoogleToken(idToken);
+    async function restoreSession() {
+      await refreshAuthStatus();
+      try {
+        const res = await bhoomiApi.getMe();
+        if (!cancelled) {
           setPendingApprovalMessage(null);
           setUser(res.user);
-        } catch (err) {
-          if (err instanceof ApiError && err.code === 'PENDING_APPROVAL') {
-            setPendingApprovalMessage(err.message);
-          }
-          clearAuthSession();
+        }
+      } catch {
+        if (!cancelled) {
           setUser(null);
-          await signOutFirebase().catch(() => {});
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
         }
       }
-      setLoading(false);
-    });
+    }
 
-    return () => unsubscribe();
+    void restoreSession();
+    return () => {
+      cancelled = true;
+    };
   }, [refreshAuthStatus]);
 
   const loginWithPassword = async (email: string, password: string) => {
     setPendingApprovalMessage(null);
     const res = await bhoomiApi.login({ email, password });
-    setLocalSessionToken(res.token);
     setUser(res.user);
   };
 
@@ -101,16 +90,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }) => {
     setPendingApprovalMessage(null);
     const res = await bhoomiApi.bootstrapAdmin(payload);
-    setLocalSessionToken(res.token);
     setUser(res.user);
     await refreshAuthStatus();
   };
 
   const loginWithGoogle = async () => {
     setPendingApprovalMessage(null);
+    firebaseInitializedRef.current = true;
+    const { signInWithGooglePopup, signOutFirebase } = await import('../lib/firebase.ts');
     const credential = await signInWithGooglePopup();
     try {
-      setFirebaseAuthMode(true);
       const idToken = await credential.user.getIdToken();
       const res = await bhoomiApi.exchangeGoogleToken(idToken);
       setUser(res.user);
@@ -119,10 +108,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (err instanceof ApiError && err.code === 'PENDING_APPROVAL') {
         setPendingApprovalMessage(err.message);
       }
-      clearAuthSession();
       setUser(null);
-      await signOutFirebase().catch(() => {});
       throw err;
+    } finally {
+      // Clear Firebase client-side token cache so no session token remains readable from browser JS/IndexedDB
+      await signOutFirebase().catch(() => {});
     }
   };
 
@@ -130,16 +120,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await bhoomiApi.logout();
     } catch {
-      // ignore if token already expired
+      // ignore if session already expired or revoked
     }
-    try {
-      if (firebaseAuth?.currentUser) {
-        await signOutFirebase();
+    if (firebaseInitializedRef.current) {
+      try {
+        const { firebaseAuth, signOutFirebase } = await import('../lib/firebase.ts');
+        if (firebaseAuth?.currentUser) {
+          await signOutFirebase();
+        }
+      } catch {
+        // ignore sign out error
       }
-    } catch {
-      // ignore sign out error
     }
-    clearAuthSession();
     setPendingApprovalMessage(null);
     setUser(null);
   };

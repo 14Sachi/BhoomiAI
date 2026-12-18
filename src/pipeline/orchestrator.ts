@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { eq, ne } from 'drizzle-orm';
 import { db } from '../db/index.ts';
@@ -11,6 +10,13 @@ import {
   systemSettings,
   validationResults,
 } from '../db/schema.ts';
+import {
+  getStorageProvider,
+  originalStorageKey,
+  processedStorageKey,
+  streamToBuffer,
+  type StorageProvider,
+} from '../storage/storageProvider.ts';
 import {
   DEFAULT_VALIDATION_SETTINGS,
   type DocumentType,
@@ -25,12 +31,8 @@ import {
   type SerializedMlClassifierState,
 } from './localMlEngine.ts';
 import { runOcrEngine } from './ocrEngine.ts';
-import { preprocessDocument } from './preprocessor.ts';
+import { preprocessDocumentBuffer } from './preprocessor.ts';
 import { validateLandRecord, type ExistingRecordCandidate } from './validator.ts';
-
-export const UPLOADS_ROOT = path.resolve(process.cwd(), 'uploads');
-export const ORIGINALS_DIR = path.join(UPLOADS_ROOT, 'originals');
-export const PROCESSED_DIR = path.join(UPLOADS_ROOT, 'processed');
 
 export async function getSystemSettings(): Promise<SystemValidationSettings> {
   try {
@@ -94,13 +96,13 @@ export async function recordAuditLog(params: {
 export interface ProcessDocumentInput {
   originalFilename: string;
   storedFilename: string;
-  originalFilePath: string;
   mimeType: string;
   fileSizeBytes: number;
   documentType: DocumentType;
   languageHint: 'eng' | 'hin' | 'eng+hin';
   uploadedByUserId: number | null;
   actorLabel: string;
+  storage?: StorageProvider;
 }
 
 export interface ProcessDocumentResult {
@@ -117,9 +119,7 @@ export interface ProcessDocumentResult {
 export async function orchestrateDocumentProcessing(
   input: ProcessDocumentInput,
 ): Promise<ProcessDocumentResult> {
-  await fs.mkdir(ORIGINALS_DIR, { recursive: true });
-  await fs.mkdir(PROCESSED_DIR, { recursive: true });
-
+  const storage = input.storage ?? getStorageProvider();
   const stages: PipelineStageRecord[] = [];
   const uploadStart = Date.now();
 
@@ -171,12 +171,21 @@ export async function orchestrateDocumentProcessing(
       .where(eq(documents.id, docRow.id));
 
     const outputBase = path.parse(input.storedFilename).name;
-    const prepOut = await preprocessDocument(
-      input.originalFilePath,
-      PROCESSED_DIR,
+    const originalStream = await storage.getStream(originalStorageKey(input.storedFilename));
+    const originalBuffer = await streamToBuffer(originalStream);
+
+    const prepOut = await preprocessDocumentBuffer(
+      originalBuffer,
       input.documentType,
       outputBase,
+      null,
     );
+
+    if (prepOut.processedFilename && prepOut.processedBuffer) {
+      await storage.put(processedStorageKey(prepOut.processedFilename), prepOut.processedBuffer, {
+        contentType: 'image/png',
+      });
+    }
 
     stages.push({
       stage: 'preprocessing',
@@ -200,16 +209,27 @@ export async function orchestrateDocumentProcessing(
 
     // Stage 3: Tiered Hybrid OCR / Text Extraction
     const ocrStart = Date.now();
-    const ocrTargetPath = prepOut.processedFilePath ?? input.originalFilePath;
-    const ocrOut = await runOcrEngine(ocrTargetPath, input.documentType, input.languageHint, {
-      originalFilePath: input.originalFilePath,
-      secondaryBinarizedPath: prepOut.secondaryBinarizedPath,
+    const ocrOut = await runOcrEngine(input.storedFilename, input.documentType, input.languageHint, {
+      fileBuffer: originalBuffer,
+      originalMimeType: input.mimeType,
+      restoredBuffer: prepOut.processedBuffer ?? null,
+      secondaryBinarizedBuffer: prepOut.secondaryBinarizedBuffer ?? null,
       qualityAssessment: prepOut.metadata.qualityAssessment,
-      processedDir: PROCESSED_DIR,
+      processedDir: null,
       outputBasename: outputBase,
       ocrMode: settings.ocrMode,
       escalationThreshold: settings.localEscalationConfidenceThreshold,
     });
+
+    // Persist generated/promoted processed image buffer to StorageProvider when available
+    const finalProcessedFilename = ocrOut.generatedProcessedFilename ?? prepOut.processedFilename;
+    if (finalProcessedFilename && ocrOut.generatedProcessedBuffer) {
+      await storage.put(
+        processedStorageKey(finalProcessedFilename),
+        ocrOut.generatedProcessedBuffer,
+        { contentType: 'image/png' },
+      );
+    }
 
     // If a scanned PDF or DOCX with embedded images generated a preprocessed image during OCR, save it on the document record
     if (ocrOut.generatedProcessedFilename || ocrOut.generatedPreprocessingMeta) {
@@ -502,6 +522,16 @@ export async function revalidateStoredLandRecord(landRecordId: number): Promise<
     .from(landRecords)
     .where(ne(landRecords.id, landRecordId));
 
+  const mappedFields = fieldRows.map((f) => ({
+    fieldName: f.fieldName as any,
+    extractedValue: f.correctedValue ?? f.extractedValue,
+    correctedValue: f.correctedValue,
+    status: f.status as any,
+    confidence: f.confidence,
+    sourceSnippet: f.sourceSnippet,
+    extractionMethod: f.extractionMethod,
+  }));
+
   const validation = validateLandRecord(
     {
       recordId: record.id,
@@ -520,16 +550,22 @@ export async function revalidateStoredLandRecord(landRecordId: number): Promise<
       mutationNumber: record.mutationNumber,
       registrationNumber: record.registrationNumber,
     },
-    fieldRows.map((f) => ({
-      fieldName: f.fieldName as any,
-      extractedValue: f.correctedValue ?? f.extractedValue,
-      correctedValue: f.correctedValue,
-      status: f.status as any,
-      confidence: f.confidence,
-      sourceSnippet: f.sourceSnippet,
-      extractionMethod: f.extractionMethod,
-    })),
+    mappedFields,
     otherRecords as ExistingRecordCandidate[],
+    settings,
+  );
+
+  const [ocrRow] = await db
+    .select({ meanConfidence: ocrResults.meanConfidence })
+    .from(ocrResults)
+    .where(eq(ocrResults.documentId, record.documentId))
+    .limit(1);
+
+  const routing = assessConfidenceAndRoute(
+    ocrRow?.meanConfidence ?? record.overallConfidence,
+    mappedFields,
+    validation.validationStatus,
+    validation.hasDuplicateRisk,
     settings,
   );
 
@@ -555,6 +591,8 @@ export async function revalidateStoredLandRecord(landRecordId: number): Promise<
     .set({
       validationStatus: validation.validationStatus,
       hasDuplicateRisk: validation.hasDuplicateRisk,
+      overallConfidence: routing.overallConfidence,
+      confidenceTier: routing.confidenceTier,
       updatedAt: new Date(),
     })
     .where(eq(landRecords.id, landRecordId));

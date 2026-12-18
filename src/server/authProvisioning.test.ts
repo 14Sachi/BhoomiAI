@@ -11,12 +11,18 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { db, pool } from '../db/index.ts';
 import { auditLogs, documents, landRecords, users } from '../db/schema.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
-import { ORIGINALS_DIR, PROCESSED_DIR } from '../pipeline/orchestrator.ts';
+import {
+  getStorageProvider,
+  originalStorageKey,
+  processedStorageKey,
+} from '../storage/storageProvider.ts';
 import { createHelmetMiddleware } from '../../server.ts';
 import {
   createSessionToken,
   GoogleAuthError,
   hashPassword,
+  resolveSessionSecret,
+  SESSION_COOKIE_NAME,
   upsertGoogleUser,
 } from './authService.ts';
 import { createApiRouter } from './routes.ts';
@@ -25,6 +31,20 @@ import {
   processSampleDocumentBatch,
   SAMPLE_DOCUMENTS,
 } from './sampleBatch.ts';
+
+function extractSessionCookie(res: Response): string {
+  const setCookies =
+    typeof res.headers.getSetCookie === 'function'
+      ? res.headers.getSetCookie()
+      : [res.headers.get('set-cookie')].filter((v): v is string => Boolean(v));
+  const match = setCookies.find((c) => c.startsWith(`${SESSION_COOKIE_NAME}=`));
+  assert.ok(match, `Expected ${SESSION_COOKIE_NAME} Set-Cookie header`);
+  return match;
+}
+
+function cookiePair(setCookieHeader: string): string {
+  return setCookieHeader.split(';')[0];
+}
 
 let server: http.Server;
 let baseUrl = '';
@@ -76,6 +96,7 @@ before(async () => {
     id: officerRow.id,
     uid: officerRow.uid,
     role: 'officer',
+    tokenVersion: officerRow.tokenVersion,
   });
 });
 
@@ -93,16 +114,16 @@ after(async () => {
 });
 
 test('upsertGoogleUser creates new verified Google users as inactive non-privileged accounts', async () => {
-  const created = await upsertGoogleUser({
+  const result = await upsertGoogleUser({
     uid: `google_uid_${runTag}`,
     email: googleFirstEmail,
     email_verified: true,
     name: 'First Google Visitor',
   });
-  createdUserIds.push(created.id);
-  assert.notEqual(created.role, 'administrator');
-  assert.equal(created.role, 'reviewer');
-  assert.equal(created.isActive, false);
+  createdUserIds.push(result.user.id);
+  assert.notEqual(result.user.role, 'administrator');
+  assert.equal(result.user.role, 'reviewer');
+  assert.equal(result.user.isActive, false);
 });
 
 test('bootstrap fails with 403 when BHOOMI_ADMIN_PASSCODE is unset or omitted/wrong', async () => {
@@ -195,13 +216,18 @@ test('two concurrent bootstrap requests create exactly one admin and subsequent 
     assert.deepEqual(statuses, [201, 403]);
 
     const winnerRes = resA.status === 201 ? resA : resB;
+    const winnerSetCookie = extractSessionCookie(winnerRes);
+    assert.match(winnerSetCookie, /HttpOnly/i);
+    assert.match(winnerSetCookie, /Secure/i);
+    assert.match(winnerSetCookie, /SameSite=Strict/i);
     const winnerBody = (await winnerRes.json()) as {
-      token: string;
+      token?: string;
       user: { id: number; email: string; role: string };
     };
+    assert.equal(winnerBody.token, undefined, 'Session token must never be exposed in JSON body');
     createdUserIds.push(winnerBody.user.id);
     adminEmail = winnerBody.user.email;
-    adminToken = winnerBody.token;
+    adminToken = cookiePair(winnerSetCookie);
     assert.equal(winnerBody.user.role, 'administrator');
 
     const [{ adminCountAfter }] = await db
@@ -251,7 +277,8 @@ test('non-admin calling POST /api/users returns 403', async () => {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${officerToken}`,
+      Origin: baseUrl,
+      Cookie: `${SESSION_COOKIE_NAME}=${officerToken}`,
     },
     body: JSON.stringify({
       email: nonAdminTargetEmail,
@@ -265,12 +292,13 @@ test('non-admin calling POST /api/users returns 403', async () => {
   assert.equal(res.status, 403);
 });
 
-test('administrator can create officer and reviewer accounts via POST /api/users and created accounts can sign in', async () => {
+test('administrator can create officer and reviewer accounts via POST /api/users and created accounts sign in via HttpOnly cookie', async () => {
   const officerRes = await fetch(`${baseUrl}/api/users`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${adminToken}`,
+      Origin: baseUrl,
+      Cookie: adminToken,
     },
     body: JSON.stringify({
       email: createdOfficerEmail,
@@ -292,7 +320,8 @@ test('administrator can create officer and reviewer accounts via POST /api/users
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${adminToken}`,
+      Origin: baseUrl,
+      Cookie: adminToken,
     },
     body: JSON.stringify({
       email: createdReviewerEmail,
@@ -312,16 +341,35 @@ test('administrator can create officer and reviewer accounts via POST /api/users
 
   const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl },
     body: JSON.stringify({
       email: createdOfficerEmail,
       password: 'OfficerUser123!',
     }),
   });
   assert.equal(loginRes.status, 200);
-  const loginBody = (await loginRes.json()) as { token: string; user: { role: string } };
-  assert.ok(loginBody.token.startsWith('bhoomi.'));
+  const loginSetCookie = extractSessionCookie(loginRes);
+  assert.match(loginSetCookie, /HttpOnly/i);
+  assert.match(loginSetCookie, /Secure/i);
+  assert.match(loginSetCookie, /SameSite=Strict/i);
+  const loginBody = (await loginRes.json()) as { token?: string; user: { role: string } };
+  assert.equal(loginBody.token, undefined, 'Login response must not expose token in JSON');
   assert.equal(loginBody.user.role, 'officer');
+
+  // Verify /api/auth/me restores session from cookie, and rejects Bearer bhoomi.* header
+  const sessionCookie = cookiePair(loginSetCookie);
+  const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: sessionCookie },
+  });
+  assert.equal(meRes.status, 200);
+  const meBody = (await meRes.json()) as { user: { email: string; role: string } };
+  assert.equal(meBody.user.email, createdOfficerEmail);
+
+  const rawCookieToken = sessionCookie.slice(`${SESSION_COOKIE_NAME}=`.length);
+  const bearerRejectedRes = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${rawCookieToken}` },
+  });
+  assert.equal(bearerRejectedRes.status, 401);
 });
 
 test('logging in as an administrator with BHOOMI_ADMIN_PASSCODE as password returns 401 while real password still succeeds', async () => {
@@ -349,8 +397,10 @@ test('logging in as an administrator with BHOOMI_ADMIN_PASSCODE as password retu
       }),
     });
     assert.equal(realLoginRes.status, 200);
-    const realLoginBody = (await realLoginRes.json()) as { token: string; user: { role: string } };
-    assert.ok(realLoginBody.token.startsWith('bhoomi.'));
+    const realCookie = extractSessionCookie(realLoginRes);
+    assert.match(realCookie, /HttpOnly/i);
+    const realLoginBody = (await realLoginRes.json()) as { token?: string; user: { role: string } };
+    assert.equal(realLoginBody.token, undefined);
     assert.equal(realLoginBody.user.role, 'administrator');
 
     const statusRes = await fetch(`${baseUrl}/api/auth/status`);
@@ -588,7 +638,8 @@ test('new Google user is pending approval and blocked from protected routes unti
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
+        Origin: baseUrl,
+        Cookie: adminToken,
       },
       body: JSON.stringify({ isActive: true }),
     });
@@ -671,16 +722,189 @@ test('synthetic fixtures contain no Aadhaar/PAN patterns and processSampleDocume
         .select()
         .from(documents)
         .where(inArray(documents.id, docIds));
+      const storage = getStorageProvider();
       for (const d of storedDocs) {
-        await fs.unlink(path.join(ORIGINALS_DIR, d.storedFilename)).catch(() => {});
+        await storage.delete(originalStorageKey(d.storedFilename));
         if (d.processedFilename) {
-          await fs.unlink(path.join(PROCESSED_DIR, d.processedFilename)).catch(() => {});
+          await storage.delete(processedStorageKey(d.processedFilename));
         }
       }
       await db.delete(auditLogs).where(inArray(auditLogs.entityId, [...docIds, ...recordIds]));
       await db.delete(documents).where(inArray(documents.id, docIds));
     }
   }
+});
+
+test('resolveSessionSecret refuses to start in production if missing or under 32 chars', () => {
+  assert.throws(
+    () => resolveSessionSecret({ NODE_ENV: 'production' }),
+    /SESSION_SECRET/,
+  );
+  assert.throws(
+    () => resolveSessionSecret({ NODE_ENV: 'production', SESSION_SECRET: 'short-secret-123' }),
+    /32 characters/,
+  );
+  const validSecret = 'a'.repeat(32);
+  assert.equal(
+    resolveSessionSecret({ NODE_ENV: 'production', SESSION_SECRET: validSecret }),
+    validSecret,
+  );
+});
+
+test('CSRF check rejects cross-origin and missing Origin/Referer on cookie-authenticated mutations', async () => {
+  const badOriginRes = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: {
+      Origin: 'https://evil.example',
+      Cookie: `${SESSION_COOKIE_NAME}=${officerToken}`,
+    },
+  });
+  assert.equal(badOriginRes.status, 403);
+
+  const badRefererRes = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: {
+      Referer: 'https://evil.example/csrf.html',
+      Cookie: `${SESSION_COOKIE_NAME}=${officerToken}`,
+    },
+  });
+  assert.equal(badRefererRes.status, 403);
+
+  const missingHeadersRes = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: {
+      Cookie: `${SESSION_COOKIE_NAME}=${officerToken}`,
+    },
+  });
+  assert.equal(missingHeadersRes.status, 403);
+
+  // Officer session token is still valid because CSRF rejected all 3 attacks
+  const stillValidRes = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: `${SESSION_COOKIE_NAME}=${officerToken}` },
+  });
+  assert.equal(stillValidRes.status, 200);
+});
+
+test('logout, password change, and deactivation increment tokenVersion and reject previously issued tokens', async () => {
+  // Create a dedicated revocation test user
+  const revokeEmail = `revoke-test-${runTag}@bhoomi.test`;
+  const [revokeUser] = await db
+    .insert(users)
+    .values({
+      uid: `local_revoke_${runTag}`,
+      email: revokeEmail,
+      fullName: 'Revocation Target User',
+      role: 'reviewer',
+      department: 'Audit Cell',
+      passwordHash: await hashPassword('InitialPass123!'),
+      authProvider: 'local',
+      isActive: true,
+    })
+    .returning();
+  createdUserIds.push(revokeUser.id);
+
+  // 1. Login -> capture session cookie A (tokenVersion = 0)
+  const login1 = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+    body: JSON.stringify({ email: revokeEmail, password: 'InitialPass123!' }),
+  });
+  assert.equal(login1.status, 200);
+  const cookieA = cookiePair(extractSessionCookie(login1));
+
+  const meBeforeLogout = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: cookieA },
+  });
+  assert.equal(meBeforeLogout.status, 200);
+
+  // 2. Logout with Cookie A -> must increment tokenVersion, clear cookie, and reject Cookie A afterwards
+  const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST',
+    headers: { Origin: baseUrl, Cookie: cookieA },
+  });
+  assert.equal(logoutRes.status, 200);
+  const logoutSetCookie = extractSessionCookie(logoutRes);
+  assert.match(logoutSetCookie, /Max-Age=0|Expires=Thu, 01 Jan 1970/i);
+
+  const meAfterLogout = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: cookieA },
+  });
+  assert.equal(meAfterLogout.status, 401, 'Old session token MUST be rejected after logout');
+
+  // 3. Re-login -> capture session cookie B (tokenVersion = 1)
+  const login2 = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+    body: JSON.stringify({ email: revokeEmail, password: 'InitialPass123!' }),
+  });
+  assert.equal(login2.status, 200);
+  const cookieB = cookiePair(extractSessionCookie(login2));
+
+  // Change password -> increments tokenVersion to 2 and rotates cookie
+  const pwRes = await fetch(`${baseUrl}/api/auth/change-password`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: baseUrl,
+      Cookie: cookieB,
+    },
+    body: JSON.stringify({
+      currentPassword: 'InitialPass123!',
+      newPassword: 'UpdatedPass456!',
+    }),
+  });
+  assert.equal(pwRes.status, 200);
+  const cookieC = cookiePair(extractSessionCookie(pwRes));
+
+  // Prior cookie B MUST be rejected (tokenVersion mismatch)
+  const meAfterPwChangeOld = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: cookieB },
+  });
+  assert.equal(meAfterPwChangeOld.status, 401, 'Token issued before password change MUST be rejected');
+
+  // Rotated cookie C works until deactivation
+  const meAfterPwChangeNew = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: cookieC },
+  });
+  assert.equal(meAfterPwChangeNew.status, 200);
+
+  // 4. Deactivate user via PATCH /api/users/:id -> increments tokenVersion to 3
+  const deactivateRes = await fetch(`${baseUrl}/api/users/${revokeUser.id}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: baseUrl,
+      Cookie: adminToken,
+    },
+    body: JSON.stringify({ isActive: false }),
+  });
+  assert.equal(deactivateRes.status, 200);
+
+  const meAfterDeactivate = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: cookieC },
+  });
+  assert.equal(meAfterDeactivate.status, 401);
+
+  // Even if reactivated later, cookie C (tokenVersion=2) remains permanently revoked because tokenVersion is now 3
+  const reactivateRes = await fetch(`${baseUrl}/api/users/${revokeUser.id}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: baseUrl,
+      Cookie: adminToken,
+    },
+    body: JSON.stringify({ isActive: true }),
+  });
+  assert.equal(reactivateRes.status, 200);
+
+  const meOldCookieAfterReactivate = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Cookie: cookieC },
+  });
+  assert.equal(
+    meOldCookieAfterReactivate.status,
+    401,
+    'Pre-deactivation token must remain invalid even after reactivation',
+  );
 });
 
 

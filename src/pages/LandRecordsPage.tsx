@@ -7,10 +7,12 @@ import {
   VerificationStatusText,
   formatDateTime,
 } from '../components/StatusText.tsx';
+import { useI18n } from '../context/I18nContext.tsx';
 import { bhoomiApi } from '../services/api.ts';
-import type { LandRecordSummary } from '../types/bhoomi.ts';
+import { isRecordIncomplete, type LandRecordSummary } from '../types/bhoomi.ts';
 
 export function LandRecordsPage() {
+  const { t } = useI18n();
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [verificationStatus, setVerificationStatus] = useState('all');
@@ -27,11 +29,11 @@ export function LandRecordsPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const t = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       setDebouncedSearch(search);
       setPage(1);
     }, 250);
-    return () => window.clearTimeout(t);
+    return () => window.clearTimeout(timer);
   }, [search]);
 
   const loadRecords = useCallback(async () => {
@@ -66,36 +68,47 @@ export function LandRecordsPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-[#0F1D2B]">Digital Land Records Repository</h2>
-          <p className="text-sm text-[#5A6A79] mt-0.5">
-            Search, filter, sort, and audit digitized land records stored in PostgreSQL.
+          <h2 className="text-xl font-bold text-[#0F1D2B]">{t('records.title')}</h2>
+          <p className="text-sm text-[#4B5B6B] mt-0.5">
+            {t('records.subtitle', { count: total })}
           </p>
         </div>
-        <span className="font-mono tabular-nums text-xs text-[#5A6A79]">
-          {total} total record{total === 1 ? '' : 's'}
+        <span className="font-mono tabular-nums text-xs text-[#4B5B6B]">
+          {t('common.pageOfTotal', {
+            page,
+            totalPages,
+            total,
+            itemsLabel: t('common.itemsRecords'),
+          })}
         </span>
       </div>
 
-      {/* Filter & Search Bar */}
+      {/* Filter & Search Bar with Explicit Label Associations */}
       <div className="bg-white border border-[#DCE3E0] rounded-lg p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
         <div className="md:col-span-4 relative">
+          <label htmlFor="records-search" className="sr-only">
+            {t('records.searchLabel')}
+          </label>
           <Search
-            className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2"
+            className="w-4 h-4 text-[#4B5B6B] absolute left-3 top-1/2 -translate-y-1/2"
             aria-hidden="true"
           />
           <input
+            id="records-search"
             type="search"
-            aria-label="Search land records"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search owner, survey, khasra, village, district..."
+            placeholder={t('records.searchPlaceholder')}
             className="w-full pl-9 pr-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
           />
         </div>
 
         <div className="md:col-span-2">
+          <label htmlFor="records-status-filter" className="sr-only">
+            {t('records.statusLabel')}
+          </label>
           <select
-            aria-label="Filter by verification status"
+            id="records-status-filter"
             value={verificationStatus}
             onChange={(e) => {
               setVerificationStatus(e.target.value);
@@ -103,18 +116,21 @@ export function LandRecordsPage() {
             }}
             className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
           >
-            <option value="all">All Statuses</option>
-            <option value="verified">Verified</option>
+            <option value="all">{t('records.statusAll')}</option>
+            <option value="verified">{t('status.verified')}</option>
             <option value="auto_processed">Auto-Processed</option>
-            <option value="pending_verification">Pending Verification</option>
-            <option value="in_review">In Review</option>
-            <option value="rejected">Rejected</option>
+            <option value="pending_verification">{t('status.pending_verification')}</option>
+            <option value="in_review">{t('status.in_review')}</option>
+            <option value="rejected">{t('status.rejected')}</option>
           </select>
         </div>
 
         <div className="md:col-span-2">
+          <label htmlFor="records-validation-filter" className="sr-only">
+            {t('records.tierLabel')}
+          </label>
           <select
-            aria-label="Filter by validation status"
+            id="records-validation-filter"
             value={validationStatus}
             onChange={(e) => {
               setValidationStatus(e.target.value);
@@ -122,16 +138,19 @@ export function LandRecordsPage() {
             }}
             className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
           >
-            <option value="all">All Validation</option>
-            <option value="passed">Passed</option>
-            <option value="warnings">Warnings</option>
-            <option value="failed">Issues Found</option>
+            <option value="all">{t('records.tierAll')}</option>
+            <option value="passed">{t('status.passed')}</option>
+            <option value="warnings">{t('status.needs_review')}</option>
+            <option value="failed">{t('status.failed')}</option>
           </select>
         </div>
 
         <div className="md:col-span-2">
+          <label htmlFor="records-sort" className="sr-only">
+            {t('records.sortLabel')}
+          </label>
           <select
-            aria-label="Sort records"
+            id="records-sort"
             value={`${sortBy}:${sortDir}`}
             onChange={(e) => {
               const [col, dir] = e.target.value.split(':');
@@ -140,27 +159,30 @@ export function LandRecordsPage() {
             }}
             className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
           >
-            <option value="createdAt:desc">Newest First</option>
-            <option value="createdAt:asc">Oldest First</option>
-            <option value="overallConfidence:desc">Highest Confidence</option>
-            <option value="overallConfidence:asc">Lowest Confidence</option>
-            <option value="ownerName:asc">Owner A–Z</option>
-            <option value="village:asc">Village A–Z</option>
+            <option value="createdAt:desc">{t('records.sortNewest')}</option>
+            <option value="createdAt:asc">{t('audit.sortOldest')}</option>
+            <option value="overallConfidence:desc">{t('records.sortConfidence')}</option>
+            <option value="ownerName:asc">{t('records.sortOwner')}</option>
+            <option value="area:desc">{t('records.sortArea')}</option>
           </select>
         </div>
 
         <div className="md:col-span-2 flex items-center">
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-[#334155] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={duplicateOnly}
-              onChange={(e) => {
-                setDuplicateOnly(e.target.checked);
-                setPage(1);
-              }}
-              className="rounded border-[#CBD5E1] accent-[#14533C]"
-            />
-            <span>Duplicate Risk Only</span>
+          <input
+            id="records-dup-only"
+            type="checkbox"
+            checked={duplicateOnly}
+            onChange={(e) => {
+              setDuplicateOnly(e.target.checked);
+              setPage(1);
+            }}
+            className="rounded border-[#CBD5E1] accent-[#14533C] mr-2"
+          />
+          <label
+            htmlFor="records-dup-only"
+            className="text-xs font-medium text-[#334155] cursor-pointer select-none"
+          >
+            {t('records.dupOnlyLabel')}
           </label>
         </div>
       </div>
@@ -174,34 +196,33 @@ export function LandRecordsPage() {
       {/* Repository Data Table */}
       <div className="bg-white border border-[#DCE3E0] rounded-lg overflow-hidden">
         {loading ? (
-          <div className="p-8 text-center text-sm text-[#5A6A79]">Loading land records...</div>
+          <div role="status" className="p-8 text-center text-sm text-[#4B5B6B]">
+            {t('records.loading')}
+          </div>
         ) : records.length === 0 ? (
           <div className="p-10 text-center">
-            <p className="text-sm font-medium text-[#0F1D2B]">No matching land records found.</p>
-            <p className="text-xs text-[#5A6A79] mt-1">
-              Try adjusting your search query or upload new land-record documents.
-            </p>
+            <p className="text-sm font-medium text-[#0F1D2B]">{t('records.empty')}</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
-                <tr className="border-b border-[#E5EAE8] bg-[#FAFBFB] text-xs font-medium text-[#5A6A79]">
-                  <th className="py-3 px-3 whitespace-nowrap">ID</th>
-                  <th className="py-3 px-3 min-w-[175px]">Owner Name</th>
-                  <th className="py-3 px-3 min-w-[165px]">Survey / Khasra / Khata</th>
-                  <th className="py-3 px-3 whitespace-nowrap">Area</th>
-                  <th className="py-3 px-3 min-w-[155px]">Location & Class</th>
-                  <th className="py-3 px-3 whitespace-nowrap">Confidence</th>
-                  <th className="py-3 px-3 whitespace-nowrap">Validation</th>
-                  <th className="py-3 px-3 whitespace-nowrap">Status</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Actions</th>
+                <tr className="border-b border-[#E5EAE8] bg-[#FAFBFB] text-xs font-medium text-[#4B5B6B]">
+                  <th className="py-3 px-3 whitespace-nowrap">{t('records.colId')}</th>
+                  <th className="py-3 px-3 min-w-[175px]">{t('records.colOwner')}</th>
+                  <th className="py-3 px-3 min-w-[165px]">{t('records.colSurveyVillage')}</th>
+                  <th className="py-3 px-3 whitespace-nowrap">{t('records.colArea')}</th>
+                  <th className="py-3 px-3 min-w-[155px]">{t('fields.village')}</th>
+                  <th className="py-3 px-3 whitespace-nowrap">{t('records.colConfidence')}</th>
+                  <th className="py-3 px-3 whitespace-nowrap">{t('records.colValidation')}</th>
+                  <th className="py-3 px-3 whitespace-nowrap">{t('records.colStatus')}</th>
+                  <th className="py-3 px-3 text-right whitespace-nowrap">{t('records.colAction')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5EAE8]">
                 {records.map((rec) => (
                   <tr key={rec.id} className="hover:bg-[#FAFBFB]">
-                    <td className="py-3 px-3 font-mono tabular-nums text-xs text-[#5A6A79] whitespace-nowrap">
+                    <td className="py-3 px-3 font-mono tabular-nums text-xs text-[#4B5B6B] whitespace-nowrap">
                       #{rec.id}
                     </td>
                     <td className="py-3 px-3">
@@ -209,34 +230,38 @@ export function LandRecordsPage() {
                         to={`/records/${rec.id}`}
                         className="font-medium text-[#0F1D2B] hover:text-[#14533C] hover:underline block"
                       >
-                        {rec.ownerName || 'Not Found'}
+                        {rec.ownerName || t('common.notFound')}
                       </Link>
-                      <p className="text-[11px] text-[#64748B] font-mono tabular-nums whitespace-nowrap">
+                      <p className="text-[11px] text-[#4B5B6B] font-mono tabular-nums whitespace-nowrap">
                         {formatDateTime(rec.createdAt)}
                       </p>
                     </td>
                     <td className="py-3 px-3 font-mono tabular-nums text-xs text-[#0F1D2B]">
-                      <div className="whitespace-nowrap">Survey: {rec.surveyNumber || '—'}</div>
-                      <div className="text-[11px] text-[#5A6A79] whitespace-nowrap">
-                        Khasra: {rec.khasraNumber || '—'} · Khata: {rec.khataNumber || '—'}
+                      <div className="whitespace-nowrap">{rec.surveyNumber || '—'}</div>
+                      <div className="text-[11px] text-[#4B5B6B] whitespace-nowrap">
+                        {[rec.khasraNumber, rec.khataNumber].filter(Boolean).join(' · ') || '—'}
                       </div>
                     </td>
                     <td className="py-3 px-3 font-mono tabular-nums text-xs text-[#0F1D2B] whitespace-nowrap">
                       {rec.area !== null
                         ? `${rec.area} ${rec.areaUnit || ''}`
-                        : rec.areaRaw || 'Not Found'}
+                        : rec.areaRaw || t('common.notFound')}
                     </td>
                     <td className="py-3 px-3 text-xs text-[#334155]">
                       <div className="font-medium text-[#0F1D2B]">
-                        {rec.village || 'Not Found'}
+                        {rec.village || t('common.notFound')}
                         {rec.district ? `, ${rec.district}` : ''}
                       </div>
-                      <div className="text-[11px] text-[#5A6A79]">
+                      <div className="text-[11px] text-[#4B5B6B]">
                         {[rec.tehsil, rec.landType].filter(Boolean).join(' · ') || '—'}
                       </div>
                     </td>
                     <td className="py-3 px-3">
-                      <ConfidenceText score={rec.overallConfidence} tier={rec.confidenceTier} />
+                      <ConfidenceText
+                        score={rec.overallConfidence}
+                        tier={rec.confidenceTier}
+                        isIncomplete={isRecordIncomplete(rec)}
+                      />
                     </td>
                     <td className="py-3 px-3">
                       <ValidationStatusText
@@ -252,13 +277,13 @@ export function LandRecordsPage() {
                         to={`/records/${rec.id}`}
                         className="font-medium text-[#14533C] hover:underline"
                       >
-                        Details
+                        {t('records.inspect')}
                       </Link>
                       <Link
                         to={`/verification/${rec.id}`}
                         className="font-medium text-[#334155] hover:text-[#0F1D2B] hover:underline"
                       >
-                        Verify
+                        {t('records.verify')}
                       </Link>
                     </td>
                   </tr>
@@ -269,9 +294,14 @@ export function LandRecordsPage() {
         )}
 
         {/* Backend Pagination Bar */}
-        <div className="px-4 py-3 border-t border-[#E5EAE8] flex items-center justify-between text-xs text-[#5A6A79]">
+        <div className="px-4 py-3 border-t border-[#E5EAE8] flex items-center justify-between text-xs text-[#4B5B6B]">
           <span className="font-mono tabular-nums">
-            Page {page} of {totalPages} · {total} records
+            {t('common.pageOfTotal', {
+              page,
+              totalPages,
+              total,
+              itemsLabel: t('common.itemsRecords'),
+            })}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -280,8 +310,8 @@ export function LandRecordsPage() {
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
             >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              <span>Previous</span>
+              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('common.previous')}</span>
             </button>
             <button
               type="button"
@@ -289,8 +319,8 @@ export function LandRecordsPage() {
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#CBD5E1] rounded bg-white text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-40"
             >
-              <span>Next</span>
-              <ChevronRight className="w-3.5 h-3.5" />
+              <span>{t('common.next')}</span>
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
         </div>

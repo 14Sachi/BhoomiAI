@@ -1,7 +1,7 @@
-import { firebaseAuth } from '../lib/firebase.ts';
 import type {
   AuditLogEntry,
   AuthUser,
+  ConfidenceTier,
   DashboardMetrics,
   HybridMlStatus,
   LandRecordDetail,
@@ -9,43 +9,6 @@ import type {
   SystemValidationSettings,
   UserRole,
 } from '../types/bhoomi.ts';
-
-// Session token held strictly in JavaScript memory (never written to localStorage/sessionStorage)
-let inMemoryToken: string | null = null;
-let authMode: 'local' | 'firebase' | null = null;
-
-export function setLocalSessionToken(token: string | null): void {
-  inMemoryToken = token;
-  authMode = token ? 'local' : null;
-}
-
-export function setFirebaseAuthMode(active: boolean): void {
-  if (active) {
-    authMode = 'firebase';
-    inMemoryToken = null;
-  } else if (authMode === 'firebase') {
-    authMode = null;
-  }
-}
-
-export function clearAuthSession(): void {
-  inMemoryToken = null;
-  authMode = null;
-}
-
-async function resolveBearerToken(): Promise<string | null> {
-  if (authMode === 'local' && inMemoryToken) {
-    return inMemoryToken;
-  }
-  if (firebaseAuth && (authMode === 'firebase' || firebaseAuth.currentUser)) {
-    await firebaseAuth.authStateReady();
-    const user = firebaseAuth.currentUser;
-    if (user) {
-      return user.getIdToken();
-    }
-  }
-  return inMemoryToken;
-}
 
 export class ApiError extends Error {
   status: number;
@@ -62,18 +25,13 @@ async function apiRequest<T>(
   options: RequestInit & { skipAuth?: boolean } = {},
 ): Promise<T> {
   const headers = new Headers(options.headers);
-  if (!options.skipAuth) {
-    const token = await resolveBearerToken();
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
-  }
   if (options.body && typeof options.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
   const response = await fetch(path, {
     ...options,
+    credentials: 'same-origin',
     headers,
   });
 
@@ -95,12 +53,8 @@ export async function fetchProtectedFileBlob(
   documentId: number,
   variant: 'original' | 'processed' = 'original',
 ): Promise<{ url: string; contentType: string; textContent?: string }> {
-  const token = await resolveBearerToken();
-  const headers = new Headers();
-  if (token) headers.set('Authorization', `Bearer ${token}`);
-
   const response = await fetch(`/api/documents/${documentId}/file?variant=${variant}`, {
-    headers,
+    credentials: 'same-origin',
   });
 
   if (!response.ok) {
@@ -134,14 +88,14 @@ export const bhoomiApi = {
     department?: string;
     adminPasscode?: string;
   }) =>
-    apiRequest<{ token: string; user: AuthUser }>('/api/auth/bootstrap-admin', {
+    apiRequest<{ user: AuthUser }>('/api/auth/bootstrap-admin', {
       method: 'POST',
       body: JSON.stringify(payload),
       skipAuth: true,
     }),
 
   login: (payload: { email: string; password: string }) =>
-    apiRequest<{ token: string; user: AuthUser }>('/api/auth/login', {
+    apiRequest<{ user: AuthUser }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(payload),
       skipAuth: true,
@@ -156,6 +110,12 @@ export const bhoomiApi = {
 
   getMe: () => apiRequest<{ user: AuthUser }>('/api/auth/me'),
 
+  changePassword: (payload: { currentPassword: string; newPassword: string }) =>
+    apiRequest<{ ok: boolean }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   logout: () => apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
   getDashboard: () => apiRequest<DashboardMetrics>('/api/dashboard'),
@@ -165,7 +125,6 @@ export const bhoomiApi = {
     languageHint: 'eng' | 'hin' | 'eng+hin',
     onProgress?: (percent: number) => void,
   ): Promise<{ results: Array<Record<string, any>> }> => {
-    const token = await resolveBearerToken();
     const formData = new FormData();
     formData.append('languageHint', languageHint);
     for (const file of files) {
@@ -175,7 +134,7 @@ export const bhoomiApi = {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/documents/upload');
-      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.withCredentials = true;
 
       xhr.upload.onprogress = (event) => {
         if (event.lengthComputable && onProgress) {
@@ -207,8 +166,31 @@ export const bhoomiApi = {
       results: Array<{ filename: string; documentId: number; landRecordId: number | null; status: string }>;
     }>('/api/documents/load-samples', { method: 'POST' }),
 
-  getDocuments: () =>
-    apiRequest<{
+  getDocuments: (params?: {
+    search?: string;
+    status?: string;
+    documentType?: string;
+    sortBy?: string;
+    sortDir?: 'asc' | 'desc';
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set('search', params.search);
+    if (params?.status && params.status !== 'all') qs.set('status', params.status);
+    if (params?.documentType && params.documentType !== 'all') {
+      qs.set('documentType', params.documentType);
+    }
+    if (params?.sortBy) qs.set('sortBy', params.sortBy);
+    if (params?.sortDir) qs.set('sortDir', params.sortDir);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const queryStr = qs.toString();
+    return apiRequest<{
+      page: number;
+      pageSize: number;
+      total: number;
+      totalPages: number;
       documents: Array<{
         id: number;
         originalFilename: string;
@@ -230,8 +212,11 @@ export const bhoomiApi = {
         verificationStatus: string | null;
         validationStatus: string | null;
         overallConfidence: number | null;
+        confidenceTier: ConfidenceTier | null;
+        isIncomplete: boolean;
       }>;
-    }>('/api/documents'),
+    }>(`/api/documents${queryStr ? `?${queryStr}` : ''}`);
+  },
 
   getRecords: (params: {
     search?: string;
@@ -295,9 +280,30 @@ export const bhoomiApi = {
       body: JSON.stringify({ decision, notes }),
     }),
 
-  getAuditLogs: (action?: string) => {
-    const qs = action && action !== 'all' ? `?action=${encodeURIComponent(action)}` : '';
-    return apiRequest<{ scope: string; logs: AuditLogEntry[] }>(`/api/audit-logs${qs}`);
+  getAuditLogs: (params?: {
+    action?: string;
+    search?: string;
+    sortBy?: string;
+    sortDir?: 'asc' | 'desc';
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.action && params.action !== 'all') qs.set('action', params.action);
+    if (params?.search) qs.set('search', params.search);
+    if (params?.sortBy) qs.set('sortBy', params.sortBy);
+    if (params?.sortDir) qs.set('sortDir', params.sortDir);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const queryStr = qs.toString();
+    return apiRequest<{
+      scope: string;
+      page: number;
+      pageSize: number;
+      total: number;
+      totalPages: number;
+      logs: AuditLogEntry[];
+    }>(`/api/audit-logs${queryStr ? `?${queryStr}` : ''}`);
   },
 
   getSettings: () => apiRequest<{ settings: SystemValidationSettings }>('/api/settings'),
@@ -319,11 +325,9 @@ export const bhoomiApi = {
   exportMlDatasetJsonl: async (
     scope: 'all' | 'verified' = 'all',
   ): Promise<{ filename: string; recordCount: number }> => {
-    const token = await resolveBearerToken();
-    const headers = new Headers();
-    if (token) headers.set('Authorization', `Bearer ${token}`);
-
-    const response = await fetch(`/api/ml/export-dataset?scope=${scope}`, { headers });
+    const response = await fetch(`/api/ml/export-dataset?scope=${scope}`, {
+      credentials: 'same-origin',
+    });
     if (!response.ok) {
       let errMsg = `Dataset export failed (${response.status}).`;
       try {

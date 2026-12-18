@@ -17,9 +17,10 @@ import {
   formatActionLabel,
   formatDateTime,
 } from '../components/StatusText.tsx';
+import { useI18n } from '../context/I18nContext.tsx';
 import { bhoomiApi, fetchProtectedFileBlob } from '../services/api.ts';
 import {
-  LAND_FIELD_LABELS,
+  isRecordIncomplete,
   LAND_FIELD_ORDER,
   type LandFieldName,
   type LandRecordDetail,
@@ -27,13 +28,18 @@ import {
 
 type InspectorTab = 'original' | 'processed' | 'ocr';
 
+const INSPECTOR_TABS: InspectorTab[] = ['original', 'processed', 'ocr'];
+
 export function VerificationWorkspacePage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { t } = useI18n();
   const recordId = Number(id);
 
   const [record, setRecord] = useState<LandRecordDetail | null>(null);
-  const [formValues, setFormValues] = useState<Record<LandFieldName, string>>({} as any);
+  const [formValues, setFormValues] = useState<Record<LandFieldName, string>>(
+    {} as Record<LandFieldName, string>,
+  );
   const [notes, setNotes] = useState('');
   const [activeTab, setActiveTab] = useState<InspectorTab>('original');
   const [originalPreview, setOriginalPreview] = useState<{
@@ -70,7 +76,6 @@ export function VerificationWorkspacePage() {
       }
       setFormValues(nextValues);
 
-      // Load protected document files
       try {
         const orig = await fetchProtectedFileBlob(rec.document.id, 'original');
         setOriginalPreview((prev) => {
@@ -142,7 +147,6 @@ export function VerificationWorkspacePage() {
     setSaving(true);
     setFeedback(null);
     try {
-      // Save any pending field edits before submitting verification decision
       const payload: Record<string, string | null> = {};
       for (const name of LAND_FIELD_ORDER) {
         const trimmed = (formValues[name] || '').trim();
@@ -170,55 +174,80 @@ export function VerificationWorkspacePage() {
     }
   };
 
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight') nextIndex = (idx + 1) % INSPECTOR_TABS.length;
+    else if (e.key === 'ArrowLeft')
+      nextIndex = (idx - 1 + INSPECTOR_TABS.length) % INSPECTOR_TABS.length;
+    else if (e.key === 'Home') nextIndex = 0;
+    else if (e.key === 'End') nextIndex = INSPECTOR_TABS.length - 1;
+
+    if (nextIndex !== null) {
+      e.preventDefault();
+      const nextTab = INSPECTOR_TABS[nextIndex];
+      setActiveTab(nextTab);
+      document.getElementById(`inspector-tab-${nextTab}`)?.focus();
+    }
+  };
+
   if (loading && !record) {
-    return <div className="p-8 text-sm text-[#5A6A79]">Loading verification workspace...</div>;
+    return (
+      <div role="status" className="p-8 text-sm text-[#4B5B6B]">
+        {t('workspace.loading')}
+      </div>
+    );
   }
 
   if (!record) {
     return (
       <div className="bg-white border border-[#DCE3E0] rounded-lg p-8 text-center">
-        <p className="text-sm font-semibold text-[#0F1D2B]">Land record not found.</p>
+        <p className="text-sm font-semibold text-[#0F1D2B]">{t('workspace.notFound')}</p>
         <button
           type="button"
           onClick={() => navigate('/verification')}
-          className="mt-4 px-4 py-2 text-xs font-medium text-white bg-[#14533C] rounded-md"
+          className="mt-4 px-4 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md"
         >
-          Back to Verification Queue
+          {t('workspace.backToQueue')}
         </button>
       </div>
     );
   }
 
   const fieldMap = new Map(record.extractedFields.map((f) => [f.fieldName, f]));
+  const inspectorTabs: Array<{ key: InspectorTab; label: string }> = [
+    { key: 'original', label: t('workspace.tabOriginal') },
+    { key: 'processed', label: t('workspace.tabPreprocessed') },
+    { key: 'ocr', label: t('workspace.tabOcr') },
+  ];
 
   return (
     <div className="space-y-6">
       {/* Top Action Bar */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-3 text-xs text-[#5A6A79]">
+          <div className="flex items-center gap-3 text-xs text-[#4B5B6B]">
             <Link
               to="/verification"
               className="inline-flex items-center gap-1 text-[#14533C] font-medium hover:underline"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Verification Queue</span>
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{t('workspace.backToQueue')}</span>
             </Link>
             <span aria-hidden="true">·</span>
             <Link
               to={`/records/${record.id}`}
               className="inline-flex items-center gap-1 text-[#4B5B6B] hover:text-[#0F1D2B]"
             >
-              <span>Full Record Details</span>
-              <ExternalLink className="w-3 h-3" />
+              <span>{t('workspace.fullDetails')}</span>
+              <ExternalLink className="w-3 h-3" aria-hidden="true" />
             </Link>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-xl font-bold text-[#0F1D2B]">
-              Record #{record.id} — {record.document.originalFilename}
+              #{record.id} — {record.document.originalFilename}
             </h2>
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-[#5A6A79]">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[#4B5B6B]">
             <VerificationStatusText status={record.verificationStatus} />
             <span aria-hidden="true">·</span>
             <ValidationStatusText
@@ -226,7 +255,11 @@ export function VerificationWorkspacePage() {
               hasDuplicateRisk={record.hasDuplicateRisk}
             />
             <span aria-hidden="true">·</span>
-            <ConfidenceText score={record.overallConfidence} tier={record.confidenceTier} />
+            <ConfidenceText
+              score={record.overallConfidence}
+              tier={record.confidenceTier}
+              isIncomplete={isRecordIncomplete(record)}
+            />
           </div>
         </div>
 
@@ -237,8 +270,8 @@ export function VerificationWorkspacePage() {
             onClick={handleSaveCorrections}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#0F1D2B] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-md transition-colors whitespace-nowrap"
           >
-            <Save className="w-3.5 h-3.5" />
-            <span>Save Corrections</span>
+            <Save className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('workspace.saveCorrections')}</span>
           </button>
           <button
             type="button"
@@ -246,8 +279,8 @@ export function VerificationWorkspacePage() {
             onClick={() => setConfirmAction('rejected')}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#B91C1C] bg-white border border-[#FECACA] hover:bg-[#FEF2F2] rounded-md transition-colors whitespace-nowrap"
           >
-            <XCircle className="w-3.5 h-3.5" />
-            <span>Reject</span>
+            <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('workspace.reject')}</span>
           </button>
           <button
             type="button"
@@ -255,8 +288,8 @@ export function VerificationWorkspacePage() {
             onClick={() => setConfirmAction('verified')}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors whitespace-nowrap"
           >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>Verify Record</span>
+            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('workspace.verifyRecord')}</span>
           </button>
         </div>
       </div>
@@ -279,44 +312,40 @@ export function VerificationWorkspacePage() {
         {/* Left Pane: Document & OCR Inspector (5 cols) */}
         <section className="xl:col-span-5 bg-white border border-[#DCE3E0] rounded-lg overflow-hidden">
           <div className="p-3 border-b border-[#E5EAE8] flex items-center justify-between gap-2 bg-[#FAFBFB]">
-            <div className="flex items-center gap-1 p-0.5 bg-[#EAEFED] rounded-md">
-              <button
-                type="button"
-                onClick={() => setActiveTab('original')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                  activeTab === 'original'
-                    ? 'bg-white text-[#0F1D2B] shadow-xs'
-                    : 'text-[#4B5B6B] hover:text-[#0F1D2B]'
-                }`}
-              >
-                Original Document
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('processed')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                  activeTab === 'processed'
-                    ? 'bg-white text-[#0F1D2B] shadow-xs'
-                    : 'text-[#4B5B6B] hover:text-[#0F1D2B]'
-                }`}
-              >
-                Preprocessed
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('ocr')}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                  activeTab === 'ocr'
-                    ? 'bg-white text-[#0F1D2B] shadow-xs'
-                    : 'text-[#4B5B6B] hover:text-[#0F1D2B]'
-                }`}
-              >
-                Raw OCR Text
-              </button>
+            <div
+              role="tablist"
+              aria-label={t('workspace.tabOriginal')}
+              className="flex items-center gap-1 p-0.5 bg-[#EAEFED] rounded-md"
+            >
+              {inspectorTabs.map((tab, idx) => (
+                <button
+                  key={tab.key}
+                  id={`inspector-tab-${tab.key}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.key}
+                  aria-controls="inspector-tabpanel"
+                  tabIndex={activeTab === tab.key ? 0 : -1}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                  onClick={() => setActiveTab(tab.key)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    activeTab === tab.key
+                      ? 'bg-white text-[#0F1D2B] shadow-xs'
+                      : 'text-[#3B4C5C] hover:text-[#0F1D2B]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="p-4">
+          <div
+            id="inspector-tabpanel"
+            role="tabpanel"
+            aria-labelledby={`inspector-tab-${activeTab}`}
+            className="p-4"
+          >
             {activeTab === 'original' && (
               <div>
                 {originalPreview?.contentType.startsWith('image/') ? (
@@ -326,7 +355,11 @@ export function VerificationWorkspacePage() {
                     className="w-full h-auto rounded border border-[#DCE3E0] bg-[#F8FAF9]"
                   />
                 ) : originalPreview?.textContent !== undefined ? (
-                  <pre className="p-4 bg-[#F8FAF9] border border-[#E5EAE8] rounded text-xs font-mono text-[#0F1D2B] whitespace-pre-wrap leading-relaxed max-h-[540px] overflow-auto">
+                  <pre
+                    tabIndex={0}
+                    aria-label={t('workspace.tabOriginal')}
+                    className="p-4 bg-[#F8FAF9] border border-[#E5EAE8] rounded text-xs font-mono text-[#0F1D2B] whitespace-pre-wrap leading-relaxed max-h-[540px] overflow-auto"
+                  >
                     {originalPreview.textContent}
                   </pre>
                 ) : originalPreview?.contentType === 'application/pdf' ? (
@@ -342,7 +375,7 @@ export function VerificationWorkspacePage() {
                     <p className="text-xs font-medium text-[#0F1D2B]">
                       Word Document (.docx) archived untouched
                     </p>
-                    <p className="text-xs text-[#5A6A79] leading-relaxed">
+                    <p className="text-xs text-[#4B5B6B] leading-relaxed">
                       Browsers do not render binary DOCX files inline. Inspect extracted &amp;
                       restored embedded scan images in the Preprocessed tab or combined text in the
                       Raw OCR Text tab.
@@ -367,7 +400,7 @@ export function VerificationWorkspacePage() {
                     </div>
                   </div>
                 ) : (
-                  <p className="text-xs text-[#5A6A79] py-6 text-center">
+                  <p className="text-xs text-[#4B5B6B] py-6 text-center">
                     Original document preview is unavailable. Inspect Raw OCR Text tab.
                   </p>
                 )}
@@ -383,7 +416,7 @@ export function VerificationWorkspacePage() {
                     className="w-full h-auto rounded border border-[#DCE3E0] bg-[#F8FAF9]"
                   />
                 ) : (
-                  <p className="text-xs text-[#5A6A79] py-4">
+                  <p className="text-xs text-[#4B5B6B] py-4">
                     Raster image restoration applies to scanned image uploads, image-only PDFs, and
                     DOCX files containing embedded images. This document was ingested directly as
                     text ({record.document.documentType}).
@@ -399,7 +432,7 @@ export function VerificationWorkspacePage() {
                           className={`font-mono text-xs font-semibold ${
                             record.document.preprocessingMeta.qualityAssessment === 'clear'
                               ? 'text-[#15803D]'
-                              : 'text-[#B45309]'
+                              : 'text-[#9A3412]'
                           }`}
                         >
                           Scan Quality:{' '}
@@ -409,7 +442,7 @@ export function VerificationWorkspacePage() {
                         </span>
                       )}
                     </div>
-                    <p className="text-[#5A6A79]">
+                    <p className="text-[#4B5B6B]">
                       Engine: {record.document.preprocessingMeta.engine}
                     </p>
                     {record.document.preprocessingMeta.originalWidth && (
@@ -426,7 +459,7 @@ export function VerificationWorkspacePage() {
                     )}
                     {record.document.preprocessingMeta.qualityIssues &&
                       record.document.preprocessingMeta.qualityIssues.length > 0 && (
-                        <p className="text-[#B45309]">
+                        <p className="text-[#9A3412]">
                           Detected Issues:{' '}
                           {record.document.preprocessingMeta.qualityIssues
                             .map((q) => q.replace(/_/g, ' '))
@@ -439,7 +472,7 @@ export function VerificationWorkspacePage() {
                       </p>
                     )}
                     {record.document.preprocessingMeta.notes && (
-                      <p className="text-[#5A6A79]">{record.document.preprocessingMeta.notes}</p>
+                      <p className="text-[#4B5B6B]">{record.document.preprocessingMeta.notes}</p>
                     )}
                   </div>
                 )}
@@ -450,7 +483,7 @@ export function VerificationWorkspacePage() {
               <div className="space-y-3">
                 {record.ocr ? (
                   <>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5A6A79] font-mono tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#4B5B6B] font-mono tabular-nums">
                       <span>Engine: {record.ocr.engine}</span>
                       <span aria-hidden="true">·</span>
                       <span>Lang: {record.ocr.languageUsed}</span>
@@ -464,12 +497,16 @@ export function VerificationWorkspacePage() {
                         {record.ocr.errorInfo}
                       </p>
                     )}
-                    <pre className="p-4 bg-[#F8FAF9] border border-[#E5EAE8] rounded text-xs font-mono text-[#0F1D2B] whitespace-pre-wrap leading-relaxed max-h-[500px] overflow-auto">
+                    <pre
+                      tabIndex={0}
+                      aria-label={t('workspace.tabOcr')}
+                      className="p-4 bg-[#F8FAF9] border border-[#E5EAE8] rounded text-xs font-mono text-[#0F1D2B] whitespace-pre-wrap leading-relaxed max-h-[500px] overflow-auto"
+                    >
                       {record.ocr.rawText || '(No text extracted)'}
                     </pre>
                   </>
                 ) : (
-                  <p className="text-xs text-[#5A6A79]">No OCR output stored for this document.</p>
+                  <p className="text-xs text-[#4B5B6B]">{t('detail.noOcr')}</p>
                 )}
               </div>
             )}
@@ -482,9 +519,9 @@ export function VerificationWorkspacePage() {
           {record.validationIssues.length > 0 && (
             <section className="bg-white border border-[#DCE3E0] rounded-lg p-5">
               <div className="flex items-center gap-2 pb-3 border-b border-[#E5EAE8]">
-                <AlertTriangle className="w-4 h-4 text-[#B45309]" />
+                <AlertTriangle className="w-4 h-4 text-[#9A3412]" aria-hidden="true" />
                 <h3 className="text-sm font-semibold text-[#0F1D2B]">
-                  Automated Validation & Duplicate Findings ({record.validationIssues.length})
+                  {t('workspace.findingsTitle', { count: record.validationIssues.length })}
                 </h3>
               </div>
               <ul className="mt-3 divide-y divide-[#E5EAE8]">
@@ -492,13 +529,13 @@ export function VerificationWorkspacePage() {
                   <li key={issue.id ?? idx} className="py-3 text-xs space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-[#0F1D2B]">
-                        {LAND_FIELD_LABELS[issue.fieldName as LandFieldName] || issue.fieldName}
+                        {t(`fields.${issue.fieldName as LandFieldName}`)}
                       </span>
                       <SeverityText severity={issue.severity} />
                     </div>
                     <p className="text-[#334155]">{issue.description}</p>
                     {issue.suggestedCorrection && (
-                      <p className="text-[#5A6A79]">Suggestion: {issue.suggestedCorrection}</p>
+                      <p className="text-[#4B5B6B]">Suggestion: {issue.suggestedCorrection}</p>
                     )}
                     {issue.duplicateRecordId && (
                       <Link
@@ -506,7 +543,7 @@ export function VerificationWorkspacePage() {
                         className="inline-flex items-center gap-1 text-[#14533C] font-medium hover:underline pt-0.5"
                       >
                         <span>Compare with Land Record #{issue.duplicateRecordId}</span>
-                        <ExternalLink className="w-3 h-3" />
+                        <ExternalLink className="w-3 h-3" aria-hidden="true" />
                       </Link>
                     )}
                   </li>
@@ -519,12 +556,9 @@ export function VerificationWorkspacePage() {
           <section className="bg-white border border-[#DCE3E0] rounded-lg p-5">
             <div className="pb-3 border-b border-[#E5EAE8]">
               <h3 className="text-sm font-semibold text-[#0F1D2B]">
-                Extracted Land Record Fields (Editable)
+                {t('workspace.fieldsHeading')}
               </h3>
-              <p className="text-xs text-[#5A6A79] mt-0.5">
-                Compare each field against the source scan. Missing values are explicitly marked Not
-                Found rather than guessed.
-              </p>
+              <p className="text-xs text-[#4B5B6B] mt-0.5">{t('workspace.fieldsSub')}</p>
             </div>
 
             <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -549,14 +583,18 @@ export function VerificationWorkspacePage() {
                         htmlFor={`field-${fieldName}`}
                         className="text-xs font-medium text-[#334155]"
                       >
-                        {LAND_FIELD_LABELS[fieldName]}
-                        {isRequired && <span className="text-[#B91C1C] ml-0.5">*</span>}
+                        {t(`fields.${fieldName}`)}
+                        {isRequired && (
+                          <span className="text-[#B91C1C] ml-0.5" aria-hidden="true">
+                            *
+                          </span>
+                        )}
                       </label>
-                      <span className="font-mono tabular-nums text-[11px] text-[#64748B]">
+                      <span className="font-mono tabular-nums text-[11px] text-[#4B5B6B]">
                         {meta?.status === 'corrected'
                           ? 'Corrected · 100%'
                           : meta?.status === 'not_found'
-                            ? 'Not Found'
+                            ? t('common.notFound')
                             : meta?.status === 'uncertain'
                               ? `Uncertain · ${Math.round(meta.confidence)}%`
                               : `${Math.round(meta?.confidence ?? 0)}%`}
@@ -565,13 +603,12 @@ export function VerificationWorkspacePage() {
                     <input
                       id={`field-${fieldName}`}
                       type="text"
+                      aria-required={isRequired}
                       value={formValues[fieldName] ?? ''}
                       onChange={(e) =>
                         setFormValues((prev) => ({ ...prev, [fieldName]: e.target.value }))
                       }
-                      placeholder={
-                        isMissing ? 'Not Found — enter verified value' : undefined
-                      }
+                      placeholder={isMissing ? t('workspace.missingPlaceholder') : undefined}
                       className={`w-full px-3 py-2 text-sm rounded-md border bg-white text-[#0F1D2B] ${
                         isRequired && isMissing
                           ? 'border-[#FCA5A5] bg-[#FEF2F2]/40'
@@ -580,7 +617,7 @@ export function VerificationWorkspacePage() {
                     />
                     {meta?.sourceSnippet && (
                       <p
-                        className="text-[11px] text-[#64748B] truncate font-mono"
+                        className="text-[11px] text-[#4B5B6B] truncate font-mono"
                         title={meta.sourceSnippet}
                       >
                         Source: {meta.sourceSnippet}
@@ -596,14 +633,14 @@ export function VerificationWorkspacePage() {
                 htmlFor="verification-notes"
                 className="block text-xs font-medium text-[#334155] mb-1"
               >
-                Officer Verification Notes
+                {t('workspace.notesLabel')}
               </label>
               <textarea
                 id="verification-notes"
                 rows={3}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Document any manual corrections, duplicate resolution findings, or marginal register remarks..."
+                placeholder={t('workspace.notesPlaceholder')}
                 className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
               />
             </div>
@@ -613,7 +650,7 @@ export function VerificationWorkspacePage() {
           {record.verificationHistory.length > 0 && (
             <section className="bg-white border border-[#DCE3E0] rounded-lg p-5">
               <h3 className="text-sm font-semibold text-[#0F1D2B] pb-3 border-b border-[#E5EAE8]">
-                Previous Corrections & Review Decisions
+                {t('workspace.historyHeading')}
               </h3>
               <ul className="mt-3 divide-y divide-[#E5EAE8]">
                 {record.verificationHistory.map((item) => (
@@ -622,7 +659,7 @@ export function VerificationWorkspacePage() {
                       <span className="font-semibold text-[#0F1D2B]">
                         {formatActionLabel(item.action)} — {item.actorName}
                       </span>
-                      <span className="font-mono tabular-nums text-[#64748B]">
+                      <span className="font-mono tabular-nums text-[#4B5B6B]">
                         {formatDateTime(item.createdAt)}
                       </span>
                     </div>
@@ -639,15 +676,19 @@ export function VerificationWorkspacePage() {
         open={confirmAction !== null}
         title={
           confirmAction === 'verified'
-            ? `Confirm Official Verification of Record #${record.id}`
-            : `Reject Land Record #${record.id}`
+            ? t('workspace.confirmVerifyTitle', { id: record.id })
+            : t('workspace.confirmRejectTitle', { id: record.id })
         }
         message={
           confirmAction === 'verified'
-            ? 'You confirm that the extracted and corrected fields match the source land-record document. This action records your officer identity and timestamp in the audit log (system digitization assists administration and does not independently establish legal title).'
-            : 'Marking this record as rejected will move it out of the active verification queue and log the decision to audit history.'
+            ? t('workspace.confirmVerifyMsg')
+            : t('workspace.confirmRejectMsg')
         }
-        confirmLabel={confirmAction === 'verified' ? 'Confirm Verification' : 'Confirm Rejection'}
+        confirmLabel={
+          confirmAction === 'verified'
+            ? t('workspace.confirmVerifyBtn')
+            : t('workspace.confirmRejectBtn')
+        }
         confirmVariant={confirmAction === 'rejected' ? 'danger' : 'primary'}
         busy={saving}
         onCancel={() => setConfirmAction(null)}

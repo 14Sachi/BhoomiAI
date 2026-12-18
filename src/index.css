@@ -31,6 +31,17 @@
   textarea {
     outline-color: #14533c;
   }
+
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid #14533c;
+    outline-offset: 2px;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #526271;
+    opacity: 1;
+  }
 }
 
 .tabular-nums {

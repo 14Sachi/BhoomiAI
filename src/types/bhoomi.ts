@@ -62,6 +62,29 @@ export const LAND_FIELD_ORDER: LandFieldName[] = [
   'registrationNumber',
 ];
 
+export const REQUIRED_LAND_FIELDS: LandFieldName[] = [
+  'ownerName',
+  'surveyNumber',
+  'area',
+  'village',
+];
+
+export function isRecordIncomplete(record: {
+  ownerName?: string | null;
+  surveyNumber?: string | null;
+  area?: number | null;
+  village?: string | null;
+}): boolean {
+  return (
+    !record.ownerName?.trim() ||
+    !record.surveyNumber?.trim() ||
+    record.area === null ||
+    record.area === undefined ||
+    !Number.isFinite(record.area) ||
+    !record.village?.trim()
+  );
+}
+
 export interface AuthUser {
   id: number;
   uid: string;
@@ -228,6 +251,7 @@ export interface LandRecordDetail extends LandRecordSummary {
 }
 
 export type OcrRoutingMode = 'hybrid_tiered' | 'local_only' | 'vision_first';
+export type OcrEngineTier = 'local' | 'vision';
 
 export type LandDocumentCategory =
   | 'sale_deed'

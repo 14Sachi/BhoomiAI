@@ -1,25 +1,25 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import type {
   DocumentType,
   ExtractedFieldDTO,
+  OcrEngineTier,
   OcrRoutingMode,
   PreprocessingMetadata,
 } from '../types/bhoomi.ts';
 import { extractLandRecordFields } from './extractor.ts';
+import { MAX_PDF_PAGES } from './fileValidator.ts';
 import { isGeminiVisionAvailable, runGeminiVisionOcr } from './geminiVisionOcr.ts';
 import { preprocessImageBuffer } from './preprocessor.ts';
 import { ensureTessdataDownloaded, TESSDATA_CACHE_DIR } from './tessdataManager.ts';
 
-const execFileAsync = promisify(execFile);
-
 export interface OcrExecutionResult {
   engine: string;
+  engineTier: OcrEngineTier;
   languageUsed: string;
   rawText: string;
   meanConfidence: number;
@@ -31,6 +31,7 @@ export interface OcrExecutionResult {
   errorInfo: string | null;
   // Updated preprocessing artifacts when OCR rasterizes a scanned PDF or extracts embedded DOCX images
   generatedProcessedFilename?: string | null;
+  generatedProcessedBuffer?: Buffer | null;
   generatedPreprocessingMeta?: PreprocessingMetadata | null;
   // Structured fields extracted directly by multimodal vision OCR (merged with deterministic parser)
   aiExtractedFields?: ExtractedFieldDTO[] | null;
@@ -39,7 +40,10 @@ export interface OcrExecutionResult {
   escalationReason?: string | null;
 }
 
-const MAX_PDF_OCR_PAGES = 5;
+export const MAX_PDF_OCR_PAGES = 5;
+export const GHOSTSCRIPT_TIMEOUT_MS = 30_000;
+export const GHOSTSCRIPT_MAX_OUTPUT_BYTES = 50 * 1024 * 1024; // 50 MB across rasterized pages
+export const GHOSTSCRIPT_MAX_STDIO_BYTES = 2 * 1024 * 1024;
 const MAX_DOCX_EMBEDDED_IMAGES = 8;
 const MAX_DOCX_MEDIA_TOTAL_BYTES = 25 * 1024 * 1024; // 25 MB ZIP-bomb safety cap
 const EMBEDDED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff']);
@@ -52,8 +56,8 @@ interface SingleImageOcrPass {
   wordConfidences: Array<{ text: string; confidence: number }>;
 }
 
-async function recognizeSingleImageFile(
-  imagePath: string,
+async function recognizeSingleImage(
+  imageInput: string | Buffer,
   langCode: string,
 ): Promise<SingleImageOcrPass> {
   await ensureTessdataDownloaded([langCode]);
@@ -64,7 +68,7 @@ async function recognizeSingleImageFile(
   });
 
   try {
-    const { data } = await worker.recognize(imagePath);
+    const { data } = await worker.recognize(imageInput);
     const rawText = (data.text || '').replace(/\r\n/g, '\n').trim();
     const confidence = Number.isFinite(data.confidence)
       ? Math.max(0, Math.min(100, Number(data.confidence.toFixed(1))))
@@ -118,111 +122,314 @@ function scoreOcrCandidate(pass: SingleImageOcrPass): number {
  * Automatically picks the superior pass for unclear, blurry, dark, or faded scans.
  */
 async function runAdaptiveImageOcr(
-  primaryImagePath: string,
-  secondaryBinarizedPath: string | null | undefined,
+  primaryInput: string | Buffer,
+  secondaryInput: string | Buffer | null | undefined,
   langCode: string,
   qualityAssessment: 'clear' | 'unclear' = 'clear',
 ): Promise<{
   best: SingleImageOcrPass;
   passesAttempted: number;
   selectedVariant: 'enhanced_grayscale' | 'otsu_binarized';
+  promotedBuffer: Buffer | null;
 }> {
-  const pass1 = await recognizeSingleImageFile(primaryImagePath, langCode);
+  const pass1 = await recognizeSingleImage(primaryInput, langCode);
 
   const shouldTrySecondPass =
-    Boolean(secondaryBinarizedPath) &&
+    Boolean(secondaryInput) &&
     (qualityAssessment === 'unclear' || pass1.confidence < 78 || pass1.wordCount < 10);
 
-  if (!shouldTrySecondPass || !secondaryBinarizedPath) {
-    return { best: pass1, passesAttempted: 1, selectedVariant: 'enhanced_grayscale' };
+  if (!shouldTrySecondPass || !secondaryInput) {
+    return {
+      best: pass1,
+      passesAttempted: 1,
+      selectedVariant: 'enhanced_grayscale',
+      promotedBuffer: null,
+    };
   }
 
   try {
-    const pass2 = await recognizeSingleImageFile(secondaryBinarizedPath, langCode);
+    const pass2 = await recognizeSingleImage(secondaryInput, langCode);
     if (scoreOcrCandidate(pass2) > scoreOcrCandidate(pass1) * 1.03) {
-      // Promote winning binarized variant over primary processed path so officer sees the exact OCR input
-      await fs.copyFile(secondaryBinarizedPath, primaryImagePath).catch(() => {});
-      return { best: pass2, passesAttempted: 2, selectedVariant: 'otsu_binarized' };
+      let promotedBuffer: Buffer | null = null;
+      if (Buffer.isBuffer(secondaryInput)) {
+        promotedBuffer = secondaryInput;
+      } else if (typeof primaryInput === 'string') {
+        // Promote winning binarized variant over primary processed path so officer sees the exact OCR input
+        await fs.copyFile(secondaryInput, primaryInput).catch(() => {});
+      }
+      return {
+        best: pass2,
+        passesAttempted: 2,
+        selectedVariant: 'otsu_binarized',
+        promotedBuffer,
+      };
     }
-    return { best: pass1, passesAttempted: 2, selectedVariant: 'enhanced_grayscale' };
+    return {
+      best: pass1,
+      passesAttempted: 2,
+      selectedVariant: 'enhanced_grayscale',
+      promotedBuffer: null,
+    };
   } finally {
-    await fs.unlink(secondaryBinarizedPath).catch(() => {});
+    if (typeof secondaryInput === 'string') {
+      await fs.unlink(secondaryInput).catch(() => {});
+    }
   }
 }
 
-async function extractEmbeddedPdfText(filePath: string): Promise<{ text: string; pageCount: number }> {
-  const data = new Uint8Array(await fs.readFile(filePath));
+async function extractEmbeddedPdfText(
+  pdfSource: string | Buffer,
+): Promise<{ text: string; pageCount: number }> {
+  const rawBuffer = Buffer.isBuffer(pdfSource) ? pdfSource : await fs.readFile(pdfSource);
+  const data = new Uint8Array(rawBuffer);
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const loadingTask = pdfjs.getDocument({
     data,
     useSystemFonts: true,
     disableFontFace: true,
+    verbosity: 0,
   });
-  const doc = await loadingTask.promise;
-  const pages: string[] = [];
 
-  for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
-    const page = await doc.getPage(pageNum);
-    const content = await page.getTextContent();
-    const lines: string[] = [];
-    let currentLine = '';
-    let lastY: number | null = null;
-
-    for (const item of content.items) {
-      if (!('str' in item)) continue;
-      const y = Array.isArray(item.transform) ? Math.round(item.transform[5]) : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
-        if (currentLine.trim()) lines.push(currentLine.trim());
-        currentLine = item.str;
-      } else {
-        currentLine += (currentLine && item.str && !currentLine.endsWith(' ') ? ' ' : '') + item.str;
-      }
-      if (y !== null) lastY = y;
+  try {
+    const doc = await loadingTask.promise;
+    if (doc.numPages > MAX_PDF_PAGES) {
+      throw new Error(
+        `PDF document has ${doc.numPages} pages, exceeding the maximum allowed ${MAX_PDF_PAGES} pages.`,
+      );
     }
-    if (currentLine.trim()) lines.push(currentLine.trim());
-    pages.push(lines.join('\n'));
-  }
 
-  return { text: pages.join('\n\n').trim(), pageCount: doc.numPages };
+    const pages: string[] = [];
+
+    for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
+      const page = await doc.getPage(pageNum);
+      const content = await page.getTextContent();
+      const lines: string[] = [];
+      let currentLine = '';
+      let lastY: number | null = null;
+
+      for (const item of content.items) {
+        if (!('str' in item)) continue;
+        const y = Array.isArray(item.transform) ? Math.round(item.transform[5]) : null;
+        if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+          if (currentLine.trim()) lines.push(currentLine.trim());
+          currentLine = item.str;
+        } else {
+          currentLine += (currentLine && item.str && !currentLine.endsWith(' ') ? ' ' : '') + item.str;
+        }
+        if (y !== null) lastY = y;
+      }
+      if (currentLine.trim()) lines.push(currentLine.trim());
+      pages.push(lines.join('\n'));
+    }
+
+    return { text: pages.join('\n\n').trim(), pageCount: doc.numPages };
+  } finally {
+    await loadingTask.destroy().catch(() => {});
+  }
 }
 
 /**
- * Rasterizes scanned / image-based PDF pages at 300 DPI using sandboxed Ghostscript (-dSAFER).
+ * Constructs Ghostscript CLI arguments exclusively from resolved server temp paths and fixed flags.
+ * User-controlled filenames or parameters are never interpolated into Ghostscript arguments.
  */
-async function rasterizePdfPages(pdfPath: string, tempDir: string): Promise<string[]> {
-  const outputPattern = path.join(tempDir, 'page-%02d.png');
-  await execFileAsync(
-    'gs',
-    [
+export function buildGhostscriptPdfArgs(
+  safeTempDir: string,
+  maxPages: number = MAX_PDF_OCR_PAGES,
+): { inputPdfPath: string; outputPattern: string; args: string[] } {
+  const resolvedTempDir = path.resolve(safeTempDir);
+  const safeMaxPages = Math.max(1, Math.min(MAX_PDF_PAGES, Math.floor(maxPages)));
+  const inputPdfPath = path.join(resolvedTempDir, 'input.pdf');
+  const outputPattern = path.join(resolvedTempDir, 'page-%02d.png');
+
+  return {
+    inputPdfPath,
+    outputPattern,
+    args: [
       '-dSAFER',
       '-dBATCH',
       '-dNOPAUSE',
       '-dQUIET',
       '-dFirstPage=1',
-      `-dLastPage=${MAX_PDF_OCR_PAGES}`,
+      `-dLastPage=${safeMaxPages}`,
       '-sDEVICE=png16m',
       '-r300',
       `-sOutputFile=${outputPattern}`,
-      pdfPath,
+      '--',
+      inputPdfPath,
     ],
-    { timeout: 30000, maxBuffer: 5 * 1024 * 1024 },
-  );
+  };
+}
 
-  const entries = (await fs.readdir(tempDir))
+async function measureDirectoryOutputBytes(
+  dirPath: string,
+): Promise<{ totalBytes: number; pageFiles: string[] }> {
+  const entries = (await fs.readdir(dirPath))
     .filter((name) => name.startsWith('page-') && name.endsWith('.png'))
     .sort();
-  return entries.map((name) => path.join(tempDir, name));
+
+  let totalBytes = 0;
+  const pageFiles: string[] = [];
+  for (const name of entries) {
+    const fullPath = path.join(dirPath, name);
+    const stat = await fs.lstat(fullPath).catch(() => null);
+    if (!stat) continue;
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error('Unexpected non-regular output file created during PDF rasterization.');
+    }
+    totalBytes += stat.size;
+    pageFiles.push(fullPath);
+  }
+  return { totalBytes, pageFiles };
+}
+
+/**
+ * Rasterizes scanned / image-based PDF pages at 300 DPI using sandboxed Ghostscript (-dSAFER),
+ * fixed internal filenames (no user input in arguments), strict timeout, and output size limit.
+ */
+export async function rasterizePdfPages(
+  pdfSource: Buffer | string,
+  tempDir: string,
+  options: { timeoutMs?: number; maxOutputBytes?: number; maxPages?: number } = {},
+): Promise<string[]> {
+  const timeoutMs = Math.max(1, options.timeoutMs ?? GHOSTSCRIPT_TIMEOUT_MS);
+  const maxOutputBytes = Math.max(1, options.maxOutputBytes ?? GHOSTSCRIPT_MAX_OUTPUT_BYTES);
+  const resolvedTempDir = path.resolve(tempDir);
+  const { inputPdfPath, args } = buildGhostscriptPdfArgs(
+    resolvedTempDir,
+    options.maxPages ?? MAX_PDF_OCR_PAGES,
+  );
+
+  // Stage input inside isolated tempDir under fixed server-controlled basename 'input.pdf'
+  if (Buffer.isBuffer(pdfSource)) {
+    await fs.writeFile(inputPdfPath, pdfSource);
+  } else {
+    const resolvedSource = path.resolve(pdfSource);
+    if (resolvedSource !== inputPdfPath) {
+      await fs.copyFile(resolvedSource, inputPdfPath);
+    }
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('gs', args, {
+      shell: false,
+      cwd: resolvedTempDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let settled = false;
+    let stdioBytes = 0;
+    const stderrChunks: Buffer[] = [];
+    let pollInFlight = false;
+
+    const finishError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutHandle);
+      clearInterval(pollHandle);
+      if (!child.killed) {
+        child.kill('SIGKILL');
+      }
+      reject(err);
+    };
+
+    const checkOutputBudget = async () => {
+      if (settled || pollInFlight) return;
+      pollInFlight = true;
+      try {
+        const { totalBytes } = await measureDirectoryOutputBytes(resolvedTempDir);
+        if (totalBytes > maxOutputBytes) {
+          finishError(
+            new Error(
+              `Ghostscript output exceeded maximum allowed size limit (${maxOutputBytes} bytes).`,
+            ),
+          );
+        }
+      } catch (err) {
+        finishError(err instanceof Error ? err : new Error('Ghostscript output inspection failed.'));
+      } finally {
+        pollInFlight = false;
+      }
+    };
+
+    const timeoutHandle = setTimeout(() => {
+      finishError(new Error(`Ghostscript rasterization timed out after ${timeoutMs}ms.`));
+    }, timeoutMs);
+
+    const pollHandle = setInterval(() => {
+      void checkOutputBudget();
+    }, 75);
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdioBytes += chunk.byteLength;
+      if (stdioBytes > GHOSTSCRIPT_MAX_STDIO_BYTES) {
+        finishError(new Error('Ghostscript stdout/stderr exceeded buffer limit.'));
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stdioBytes += chunk.byteLength;
+      if (stdioBytes > GHOSTSCRIPT_MAX_STDIO_BYTES) {
+        finishError(new Error('Ghostscript stdout/stderr exceeded buffer limit.'));
+        return;
+      }
+      if (stderrChunks.length < 16) {
+        stderrChunks.push(chunk);
+      }
+    });
+
+    child.on('error', (err) => {
+      finishError(err);
+    });
+
+    child.on('close', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutHandle);
+      clearInterval(pollHandle);
+
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const stderrText = Buffer.concat(stderrChunks).toString('utf-8').trim().slice(0, 300);
+      reject(
+        new Error(
+          stderrText
+            ? `Ghostscript exited with code ${code ?? signal}: ${stderrText}`
+            : `Ghostscript exited with code ${code ?? signal}.`,
+        ),
+      );
+    });
+  });
+
+  const { totalBytes, pageFiles } = await measureDirectoryOutputBytes(resolvedTempDir);
+  if (totalBytes > maxOutputBytes) {
+    for (const file of pageFiles) {
+      await fs.unlink(file).catch(() => {});
+    }
+    throw new Error(
+      `Ghostscript output exceeded maximum allowed size limit (${maxOutputBytes} bytes).`,
+    );
+  }
+
+  return pageFiles;
 }
 
 export interface RunOcrOptions {
   originalFilePath?: string | null;
+  fileBuffer?: Buffer | null;
+  originalMimeType?: string;
+  restoredBuffer?: Buffer | null;
   secondaryBinarizedPath?: string | null;
+  secondaryBinarizedBuffer?: Buffer | null;
   qualityAssessment?: 'clear' | 'unclear';
-  processedDir?: string;
+  processedDir?: string | null;
   outputBasename?: string;
   preferLocalOcrOnly?: boolean;
   ocrMode?: OcrRoutingMode;
   escalationThreshold?: number;
+  ghostscriptTimeoutMs?: number;
+  ghostscriptMaxOutputBytes?: number;
 }
 
 interface TieredImageOcrOutput {
@@ -232,8 +439,10 @@ interface TieredImageOcrOutput {
   lineCount: number;
   wordConfidences: Array<{ text: string; confidence: number }>;
   engineLabel: string;
+  engineTier: OcrEngineTier;
   languageUsed: string;
   selectedVariant: 'enhanced_grayscale' | 'otsu_binarized';
+  promotedBuffer?: Buffer | null;
   aiExtractedFields: ExtractedFieldDTO[] | null;
   documentCategory: string | null;
   notes: string | null;
@@ -249,9 +458,13 @@ interface TieredImageOcrOutput {
  *   local parses automatically escalate to the pluggable Vision engine.
  */
 async function runTieredImageOcr(params: {
-  originalImagePath: string;
-  restoredImagePath: string;
+  originalImagePath?: string;
+  originalImageBuffer?: Buffer;
+  originalMimeType?: string;
+  restoredImagePath?: string;
+  restoredImageBuffer?: Buffer;
   secondaryBinarizedPath?: string | null;
+  secondaryBinarizedBuffer?: Buffer | null;
   languageHint: 'eng' | 'hin' | 'eng+hin';
   qualityAssessment: 'clear' | 'unclear';
   ocrMode: OcrRoutingMode;
@@ -269,8 +482,16 @@ async function runTieredImageOcr(params: {
     if (!visionReady) return null;
     const visionOut = await runGeminiVisionOcr({
       primaryImagePath: params.originalImagePath,
+      primaryImageBuffer: params.originalImageBuffer,
+      primaryMimeType: params.originalMimeType,
       secondaryRestoredPath:
-        params.originalImagePath !== params.restoredImagePath ? params.restoredImagePath : null,
+        params.originalImagePath &&
+        params.restoredImagePath &&
+        params.originalImagePath !== params.restoredImagePath
+          ? params.restoredImagePath
+          : null,
+      secondaryRestoredBuffer: params.restoredImageBuffer ?? null,
+      secondaryMimeType: 'image/png',
       languageHint: params.languageHint,
     });
     if (!visionOut || visionOut.verbatimText.length === 0) return null;
@@ -288,6 +509,7 @@ async function runTieredImageOcr(params: {
         .slice(0, 150)
         .map((w) => ({ text: w, confidence: visionOut.ocrConfidence })),
       engineLabel: engineTag,
+      engineTier: 'vision',
       languageUsed: visionOut.detectedLanguage,
       selectedVariant: 'enhanced_grayscale',
       aiExtractedFields: visionOut.fields,
@@ -315,9 +537,14 @@ async function runTieredImageOcr(params: {
   }
 
   // Tier 1: Local Adaptive Tesseract.js WASM (used for local_only, clear hybrid fast-path, or Vision fallback)
+  const primaryInput = params.restoredImageBuffer ?? params.restoredImagePath;
+  if (!primaryInput) {
+    throw new Error('No restored image input available for OCR.');
+  }
+  const secondaryInput = params.secondaryBinarizedBuffer ?? params.secondaryBinarizedPath;
   const local = await runAdaptiveImageOcr(
-    params.restoredImagePath,
-    params.secondaryBinarizedPath,
+    primaryInput,
+    secondaryInput,
     langCode,
     params.qualityAssessment,
   );
@@ -351,8 +578,10 @@ async function runTieredImageOcr(params: {
       lineCount: local.best.lineCount,
       wordConfidences: local.best.wordConfidences,
       engineLabel: `tesseract.js-wasm (hybrid local fast-path, ${local.passesAttempted}-pass)`,
+      engineTier: 'local',
       languageUsed: langCode,
       selectedVariant: local.selectedVariant,
+      promotedBuffer: local.promotedBuffer,
       aiExtractedFields: null,
       documentCategory: null,
       notes: null,
@@ -371,8 +600,10 @@ async function runTieredImageOcr(params: {
       params.ocrMode === 'local_only'
         ? `tesseract.js-wasm (local-only, ${local.passesAttempted}-pass, ${local.selectedVariant})`
         : `tesseract.js-wasm (fallback, ${local.passesAttempted}-pass, ${local.selectedVariant})`,
+    engineTier: 'local',
     languageUsed: langCode,
     selectedVariant: local.selectedVariant,
+    promotedBuffer: local.promotedBuffer,
     aiExtractedFields: null,
     documentCategory: null,
     notes: null,
@@ -415,7 +646,10 @@ export async function runOcrEngine(
   // ---------------------------------------------------------------------------
   if (documentType === 'plain_text') {
     try {
-      const rawText = (await fs.readFile(filePath, 'utf-8')).replace(/\r\n/g, '\n').trim();
+      const rawContent = options.fileBuffer
+        ? options.fileBuffer.toString('utf-8')
+        : await fs.readFile(filePath, 'utf-8');
+      const rawText = rawContent.replace(/\r\n/g, '\n').trim();
       const words = rawText ? rawText.split(/\s+/).filter(Boolean) : [];
       const lines = rawText ? rawText.split('\n').filter((l) => l.trim().length > 0) : [];
       const hasDevanagari = /[\u0900-\u097F]/.test(rawText);
@@ -424,6 +658,7 @@ export async function runOcrEngine(
 
       return {
         engine: 'utf8-text-reader',
+        engineTier: 'local',
         languageUsed: detectedLang,
         rawText,
         meanConfidence: rawText.length > 0 ? 96 : 0,
@@ -437,6 +672,7 @@ export async function runOcrEngine(
     } catch (error) {
       return {
         engine: 'utf8-text-reader',
+        engineTier: 'local',
         languageUsed: langCode,
         rawText: '',
         meanConfidence: 0,
@@ -455,7 +691,8 @@ export async function runOcrEngine(
   // ---------------------------------------------------------------------------
   if (documentType === 'pdf_document') {
     try {
-      const { text: embeddedText, pageCount } = await extractEmbeddedPdfText(filePath);
+      const pdfSource = options.fileBuffer ?? filePath;
+      const { text: embeddedText, pageCount } = await extractEmbeddedPdfText(pdfSource);
       const embeddedWords = embeddedText ? embeddedText.split(/\s+/).filter(Boolean) : [];
 
       if (embeddedWords.length >= 6 && embeddedText.length >= 30) {
@@ -466,6 +703,7 @@ export async function runOcrEngine(
 
         return {
           engine: 'pdfjs-text-extractor',
+          engineTier: 'local',
           languageUsed: detectedLang,
           rawText: embeddedText,
           meanConfidence: 92,
@@ -481,10 +719,14 @@ export async function runOcrEngine(
       // Scanned / Image-based PDF detected -> Rasterize at 300 DPI via Ghostscript + Adaptive Restoration + Multi-Pass OCR
       const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bhoomi-pdf-'));
       try {
-        const pageImages = await rasterizePdfPages(filePath, tempDir);
+        const pageImages = await rasterizePdfPages(options.fileBuffer ?? filePath, tempDir, {
+          timeoutMs: options.ghostscriptTimeoutMs,
+          maxOutputBytes: options.ghostscriptMaxOutputBytes,
+        });
         if (pageImages.length === 0) {
           return {
             engine: 'ghostscript+tesseract.js-wasm',
+            engineTier: 'local',
             languageUsed: langCode,
             rawText: embeddedText,
             meanConfidence: 0,
@@ -497,7 +739,7 @@ export async function runOcrEngine(
           };
         }
 
-        const processedDir = options.processedDir || path.resolve(process.cwd(), 'uploads', 'processed');
+        const processedDir = options.processedDir ?? null;
         const baseName = options.outputBasename || `pdf-${Date.now()}`;
 
         const pageTexts: string[] = [];
@@ -505,6 +747,7 @@ export async function runOcrEngine(
         let weightedConfSum = 0;
         let totalWords = 0;
         let firstProcessedFilename: string | null = null;
+        let firstProcessedBuffer: Buffer | null = null;
         let firstMeta: PreprocessingMetadata | null = null;
         let mergedAiFields: ExtractedFieldDTO[] | null = null;
         let routingTier: TieredImageOcrOutput['routingTier'] =
@@ -517,12 +760,15 @@ export async function runOcrEngine(
           const pageOutDir = idx === 0 ? processedDir : tempDir;
           const pageBase = idx === 0 ? baseName : `page-${idx + 1}`;
           const prep = await preprocessImageBuffer(pageBuffer, pageOutDir, pageBase);
-          if (!prep.processedFilePath) continue;
+          if (!prep.processedBuffer && !prep.processedFilePath) continue;
 
           const pageRes = await runTieredImageOcr({
-            originalImagePath: pageImages[idx],
-            restoredImagePath: prep.processedFilePath,
+            originalImageBuffer: pageBuffer,
+            originalMimeType: 'image/png',
+            restoredImagePath: prep.processedFilePath ?? undefined,
+            restoredImageBuffer: prep.processedBuffer ?? undefined,
             secondaryBinarizedPath: prep.secondaryBinarizedPath,
+            secondaryBinarizedBuffer: prep.secondaryBinarizedBuffer ?? undefined,
             languageHint,
             qualityAssessment: prep.metadata.qualityAssessment ?? 'unclear',
             ocrMode: effectiveOcrMode,
@@ -540,6 +786,7 @@ export async function runOcrEngine(
 
           if (idx === 0) {
             firstProcessedFilename = prep.processedFilename;
+            firstProcessedBuffer = pageRes.promotedBuffer ?? prep.processedBuffer ?? null;
             firstMeta = {
               ...prep.metadata,
               sourcePagesProcessed: pageImages.length,
@@ -573,6 +820,7 @@ export async function runOcrEngine(
           engine: usedVision
             ? `ghostscript-300dpi+gemini-vision (${routingTier === 'vision_direct' ? 'direct' : 'hybrid escalated'})`
             : `ghostscript-300dpi+tesseract.js-wasm (${effectiveOcrMode === 'local_only' ? 'local-only' : 'hybrid local fast-path'})`,
+          engineTier: usedVision ? 'vision' : 'local',
           languageUsed: langCode,
           rawText: combinedText,
           meanConfidence,
@@ -588,6 +836,7 @@ export async function runOcrEngine(
                 ? 'Low OCR confidence on unclear scanned PDF pages. Routed for human verification.'
                 : null,
           generatedProcessedFilename: firstProcessedFilename,
+          generatedProcessedBuffer: firstProcessedBuffer,
           generatedPreprocessingMeta: firstMeta,
           aiExtractedFields: mergedAiFields,
           routingTier,
@@ -599,6 +848,7 @@ export async function runOcrEngine(
     } catch (error) {
       return {
         engine: 'pdfjs+ghostscript+tesseract',
+        engineTier: 'local',
         languageUsed: langCode,
         rawText: '',
         meanConfidence: 0,
@@ -618,7 +868,7 @@ export async function runOcrEngine(
   if (documentType === 'docx_document') {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bhoomi-docx-'));
     try {
-      const docxBuffer = await fs.readFile(filePath);
+      const docxBuffer = options.fileBuffer ?? (await fs.readFile(filePath));
 
       // Extract typed Word paragraphs & tables
       let typedText = '';
@@ -637,7 +887,7 @@ export async function runOcrEngine(
         .sort((a, b) => a.name.localeCompare(b.name))
         .slice(0, MAX_DOCX_EMBEDDED_IMAGES);
 
-      const processedDir = options.processedDir || path.resolve(process.cwd(), 'uploads', 'processed');
+      const processedDir = options.processedDir ?? null;
       const baseName = options.outputBasename || `docx-${Date.now()}`;
 
       const imageTexts: string[] = [];
@@ -646,6 +896,7 @@ export async function runOcrEngine(
       let weightedImageConfSum = 0;
       let cumulativeMediaBytes = 0;
       let firstProcessedFilename: string | null = null;
+      let firstProcessedBuffer: Buffer | null = null;
       let firstMeta: PreprocessingMetadata | null = null;
       let imagesProcessedCount = 0;
       let mergedAiFields: ExtractedFieldDTO[] | null = null;
@@ -661,18 +912,26 @@ export async function runOcrEngine(
         if (cumulativeMediaBytes > MAX_DOCX_MEDIA_TOTAL_BYTES) break;
 
         try {
-          const rawMediaPath = path.join(tempDir, `raw-media-${idx + 1}${path.extname(entry.name) || '.png'}`);
-          await fs.writeFile(rawMediaPath, imgBuffer);
-
-          const outDir = idx === 0 ? processedDir : tempDir;
+          const mediaExt = path.extname(entry.name).toLowerCase() || '.png';
+          const outDir = idx === 0 ? processedDir : null;
           const imgBase = idx === 0 ? baseName : `media-${idx + 1}`;
           const prep = await preprocessImageBuffer(imgBuffer, outDir, imgBase);
-          if (!prep.processedFilePath) continue;
+          if (!prep.processedBuffer && !prep.processedFilePath) continue;
+
+          const mediaMime =
+            mediaExt === '.jpg' || mediaExt === '.jpeg'
+              ? 'image/jpeg'
+              : mediaExt === '.webp'
+                ? 'image/webp'
+                : 'image/png';
 
           const mediaRes = await runTieredImageOcr({
-            originalImagePath: rawMediaPath,
-            restoredImagePath: prep.processedFilePath,
+            originalImageBuffer: imgBuffer,
+            originalMimeType: mediaMime,
+            restoredImagePath: prep.processedFilePath ?? undefined,
+            restoredImageBuffer: prep.processedBuffer ?? undefined,
             secondaryBinarizedPath: prep.secondaryBinarizedPath,
+            secondaryBinarizedBuffer: prep.secondaryBinarizedBuffer ?? undefined,
             languageHint,
             qualityAssessment: prep.metadata.qualityAssessment ?? 'unclear',
             ocrMode: effectiveOcrMode,
@@ -691,6 +950,7 @@ export async function runOcrEngine(
 
           if (idx === 0) {
             firstProcessedFilename = prep.processedFilename;
+            firstProcessedBuffer = mediaRes.promotedBuffer ?? prep.processedBuffer ?? null;
             firstMeta = {
               ...prep.metadata,
               embeddedImagesFound: mediaEntries.length,
@@ -750,6 +1010,7 @@ export async function runOcrEngine(
 
       return {
         engine: engineLabel,
+        engineTier: usedVision ? 'vision' : 'local',
         languageUsed: detectedLang,
         rawText: combinedText,
         meanConfidence,
@@ -768,6 +1029,7 @@ export async function runOcrEngine(
               ? 'Low OCR confidence on embedded unclear image(s) inside DOCX. Routed for human verification.'
               : null,
         generatedProcessedFilename: firstProcessedFilename,
+        generatedProcessedBuffer: firstProcessedBuffer,
         generatedPreprocessingMeta: firstMeta,
         aiExtractedFields: mergedAiFields,
         routingTier: imagesProcessedCount > 0 ? routingTier : 'local_fast_path',
@@ -776,6 +1038,7 @@ export async function runOcrEngine(
     } catch (error) {
       return {
         engine: 'mammoth-docx+tesseract.js-wasm',
+        engineTier: 'local',
         languageUsed: langCode,
         rawText: '',
         meanConfidence: 0,
@@ -796,9 +1059,13 @@ export async function runOcrEngine(
   // ---------------------------------------------------------------------------
   try {
     const res = await runTieredImageOcr({
-      originalImagePath: options.originalFilePath || filePath,
-      restoredImagePath: filePath,
+      originalImagePath: options.originalFilePath || (!options.fileBuffer ? filePath : undefined),
+      originalImageBuffer: options.fileBuffer ?? undefined,
+      originalMimeType: options.originalMimeType,
+      restoredImagePath: !options.restoredBuffer ? filePath : undefined,
+      restoredImageBuffer: options.restoredBuffer ?? undefined,
       secondaryBinarizedPath: options.secondaryBinarizedPath,
+      secondaryBinarizedBuffer: options.secondaryBinarizedBuffer ?? undefined,
       languageHint,
       qualityAssessment: options.qualityAssessment ?? 'clear',
       ocrMode: effectiveOcrMode,
@@ -810,6 +1077,7 @@ export async function runOcrEngine(
 
     return {
       engine: res.engineLabel,
+      engineTier: res.engineTier,
       languageUsed: res.languageUsed,
       rawText: res.rawText,
       meanConfidence: res.confidence,
@@ -825,6 +1093,7 @@ export async function runOcrEngine(
             ? null
             : res.notes ||
               'Low OCR confidence on unclear image (blurry, faded, or handwritten). Record flagged for human verification.',
+      generatedProcessedBuffer: res.promotedBuffer ?? null,
       aiExtractedFields: res.aiExtractedFields,
       documentCategory: res.documentCategory,
       routingTier: res.routingTier,
@@ -833,6 +1102,7 @@ export async function runOcrEngine(
   } catch (error) {
     return {
       engine: 'tesseract.js-wasm',
+      engineTier: 'local',
       languageUsed: langCode,
       rawText: '',
       meanConfidence: 0,

@@ -22,16 +22,79 @@ export interface GeminiVisionOcrResult {
   notes: string | null;
 }
 
-const VISION_MODEL = 'gemini-4-hydrogen';
+export interface GeminiVisionClientLike {
+  models: {
+    get: (params: {
+      model: string;
+      config?: { abortSignal?: AbortSignal };
+    }) => Promise<unknown>;
+    generateContent: (params: any) => Promise<{ text?: string | undefined }>;
+  };
+}
+
+export interface GeminiVisionValidationResult {
+  enabled: boolean;
+  model: string | null;
+  reason?: string;
+}
+
+const DEFAULT_VALIDATION_TIMEOUT_MS = 5000;
+const PLACEHOLDER_MODEL_RE = /^(?:model|my_gemini_vision_model|your_gemini_vision_model)$/i;
 
 let cachedClient: GoogleGenAI | null = null;
+let cachedClientApiKey: string | null = null;
+let disabledConfigKey: string | null = null;
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+function isPlaceholderVisionModel(raw: string): boolean {
+  const isProd = (process.env['NODE_ENV'] || '').trim().toLowerCase() === 'production';
+  return !isProd && PLACEHOLDER_MODEL_RE.test(raw);
+}
+
+export function getConfiguredVisionModel(): string | null {
+  const raw = process.env['GEMINI_VISION_MODEL']?.trim();
+  if (!raw || isPlaceholderVisionModel(raw)) {
+    return null;
+  }
+  return raw;
+}
+
+function getConfiguredApiKey(): string | null {
+  const apiKey = process.env['GEMINI_API_KEY']?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
-  if (!cachedClient) {
+  return apiKey;
+}
+
+function getConfigKey(apiKey: string | null, model: string | null): string | null {
+  if (!apiKey || !model) return null;
+  return `${apiKey}::${model}`;
+}
+
+function sanitizeErrorDetail(err: unknown, apiKey?: string | null): string {
+  let msg = err instanceof Error ? err.message : String(err ?? 'unknown issue');
+  if (apiKey && msg.includes(apiKey)) {
+    msg = msg.split(apiKey).join('[REDACTED]');
+  }
+  try {
+    const parsed = JSON.parse(msg) as { error?: { code?: number; message?: string; status?: string } };
+    if (parsed && typeof parsed === 'object' && parsed.error) {
+      const code = parsed.error.code ? `status ${parsed.error.code}` : 'API rejected';
+      const inner = typeof parsed.error.message === 'string' ? parsed.error.message : parsed.error.status || '';
+      msg = inner ? `${code} (${inner})` : code;
+    }
+  } catch {
+    // Not a raw JSON payload; keep cleaned message text
+  }
+  return msg.replace(/\s+/g, ' ').trim().slice(0, 220) || 'unknown issue';
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = getConfiguredApiKey();
+  if (!apiKey) {
+    return null;
+  }
+  if (!cachedClient || cachedClientApiKey !== apiKey) {
     cachedClient = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -40,12 +103,106 @@ function getGeminiClient(): GoogleGenAI | null {
         },
       },
     });
+    cachedClientApiKey = apiKey;
   }
   return cachedClient;
 }
 
+export function resetGeminiVisionStateForTest(): void {
+  cachedClient = null;
+  cachedClientApiKey = null;
+  disabledConfigKey = null;
+}
+
 export function isGeminiVisionAvailable(): boolean {
-  return getGeminiClient() !== null;
+  const apiKey = getConfiguredApiKey();
+  const model = getConfiguredVisionModel();
+  const configKey = getConfigKey(apiKey, model);
+  if (!configKey) return false;
+  if (disabledConfigKey === configKey) return false;
+  return true;
+}
+
+/**
+ * Validates the configured GEMINI_VISION_MODEL with a lightweight models.get() call at startup.
+ * On missing/invalid configuration or API failure, logs a clear warning and disables the vision tier
+ * rather than failing silently or crashing startup.
+ */
+export async function validateGeminiVisionConfig(options?: {
+  client?: GeminiVisionClientLike;
+  warn?: (message: string) => void;
+  timeoutMs?: number;
+}): Promise<GeminiVisionValidationResult> {
+  const warn = options?.warn ?? ((message: string) => console.warn(message));
+  const rawModel = process.env['GEMINI_VISION_MODEL']?.trim() || null;
+  if (rawModel && isPlaceholderVisionModel(rawModel)) {
+    disabledConfigKey = null;
+    warn(
+      `[BhoomiAI] Warning: GEMINI_VISION_MODEL is set to placeholder "${rawModel}"; disabling Gemini Vision OCR tier in non-production.`,
+    );
+    return { enabled: false, model: null, reason: 'placeholder_model' };
+  }
+
+  const model = getConfiguredVisionModel();
+  const apiKey = getConfiguredApiKey();
+
+  if (!model) {
+    disabledConfigKey = null;
+    if (apiKey) {
+      warn(
+        '[BhoomiAI] Warning: GEMINI_VISION_MODEL is not set. Disabling Gemini Vision OCR tier; running in local-only OCR mode.',
+      );
+    }
+    return { enabled: false, model: null, reason: 'missing_model' };
+  }
+
+  if (!apiKey && !options?.client) {
+    warn(
+      `[BhoomiAI] Warning: GEMINI_VISION_MODEL "${model}" is configured, but GEMINI_API_KEY is missing. Disabling Gemini Vision OCR tier; running in local-only OCR mode.`,
+    );
+    return { enabled: false, model, reason: 'missing_api_key' };
+  }
+
+  const client = options?.client ?? getGeminiClient();
+  const effectiveKey = apiKey ?? (options?.client ? '__mock_client__' : null);
+  const configKey = getConfigKey(effectiveKey, model);
+  if (!client || !configKey) {
+    return { enabled: false, model, reason: 'client_unavailable' };
+  }
+
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_VALIDATION_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    await Promise.race([
+      client.models.get({
+        model,
+        config: { abortSignal: controller.signal },
+      }),
+      new Promise<never>((_resolve, reject) => {
+        controller.signal.addEventListener(
+          'abort',
+          () => reject(new Error(`validation timed out after ${timeoutMs}ms`)),
+          { once: true },
+        );
+      }),
+    ]);
+
+    if (disabledConfigKey === configKey) {
+      disabledConfigKey = null;
+    }
+    return { enabled: true, model };
+  } catch (err) {
+    disabledConfigKey = configKey;
+    const detail = sanitizeErrorDetail(err, apiKey);
+    warn(
+      `[BhoomiAI] Warning: GEMINI_VISION_MODEL "${model}" failed validation (${detail}). Disabling Gemini Vision OCR tier; running in local-only OCR mode.`,
+    );
+    return { enabled: false, model, reason: detail };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function guessMimeType(filePath: string): string {
@@ -211,29 +368,61 @@ async function sleep(ms: number): Promise<void> {
  * vision model sees original color/stamp separation plus upscaled/deskewed clarity.
  */
 export async function runGeminiVisionOcr(params: {
-  primaryImagePath: string;
+  primaryImagePath?: string;
+  primaryImageBuffer?: Buffer;
+  primaryMimeType?: string;
   secondaryRestoredPath?: string | null;
+  secondaryRestoredBuffer?: Buffer | null;
+  secondaryMimeType?: string;
   languageHint: 'eng' | 'hin' | 'eng+hin';
+  client?: GeminiVisionClientLike;
 }): Promise<GeminiVisionOcrResult | null> {
-  const ai = getGeminiClient();
+  const model = getConfiguredVisionModel();
+  if (!model) return null;
+
+  const apiKey = getConfiguredApiKey();
+  const configKey = getConfigKey(apiKey ?? (params.client ? '__mock_client__' : null), model);
+  if (!configKey || disabledConfigKey === configKey) {
+    return null;
+  }
+
+  const ai: GeminiVisionClientLike | null = params.client ?? getGeminiClient();
   if (!ai) return null;
 
-  const primaryBuffer = await fs.readFile(params.primaryImagePath);
+  const primaryBuffer =
+    params.primaryImageBuffer ??
+    (params.primaryImagePath ? await fs.readFile(params.primaryImagePath) : null);
+  if (!primaryBuffer) return null;
+
+  const primaryMime =
+    params.primaryMimeType ||
+    (params.primaryImagePath ? guessMimeType(params.primaryImagePath) : 'image/png');
+
   const parts: Array<
     { inlineData: { mimeType: string; data: string } } | { text: string }
   > = [
     {
       inlineData: {
-        mimeType: guessMimeType(params.primaryImagePath),
+        mimeType: primaryMime,
         data: primaryBuffer.toString('base64'),
       },
     },
   ];
 
-  // Attach restored preprocessed copy if it is a distinct file on disk
-  if (
+  // Attach restored preprocessed copy if distinct from primary image
+  if (params.secondaryRestoredBuffer) {
+    if (!params.primaryImageBuffer || !params.secondaryRestoredBuffer.equals(params.primaryImageBuffer)) {
+      parts.push({
+        inlineData: {
+          mimeType: params.secondaryMimeType || 'image/png',
+          data: params.secondaryRestoredBuffer.toString('base64'),
+        },
+      });
+    }
+  } else if (
     params.secondaryRestoredPath &&
-    path.resolve(params.secondaryRestoredPath) !== path.resolve(params.primaryImagePath)
+    (!params.primaryImagePath ||
+      path.resolve(params.secondaryRestoredPath) !== path.resolve(params.primaryImagePath))
   ) {
     try {
       const restoredBuf = await fs.readFile(params.secondaryRestoredPath);
@@ -263,7 +452,7 @@ export async function runGeminiVisionOcr(params: {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const response = await ai.models.generateContent({
-        model: VISION_MODEL,
+        model,
         contents: { parts },
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,
@@ -345,8 +534,8 @@ export async function runGeminiVisionOcr(params: {
       });
 
       return {
-        engine: `gemini-vision (${VISION_MODEL})`,
-        model: VISION_MODEL,
+        engine: `gemini-vision (${model})`,
+        model,
         verbatimText,
         detectedLanguage,
         documentCategory: parsed.documentCategory || 'Indian Land Record',
@@ -372,6 +561,8 @@ export async function runGeminiVisionOcr(params: {
     }
   }
 
-  console.warn('Gemini Vision OCR unavailable, falling back to local Tesseract OCR:', lastError);
+  console.warn(
+    `[BhoomiAI] Warning: Gemini Vision OCR failed for model "${model}" (${sanitizeErrorDetail(lastError, apiKey)}); falling back to local Tesseract OCR.`,
+  );
   return null;
 }

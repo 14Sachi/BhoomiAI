@@ -2,12 +2,16 @@ import '../zodSetup.ts';
 import express, { type Router } from 'express';
 import multer from 'multer';
 import { MAX_UPLOAD_SIZE_BYTES } from '../../pipeline/fileValidator.ts';
+import { normalizeDocumentKindHint } from '../../pipeline/documentKind.ts';
 import type { StorageProvider } from '../../storage/storageProvider.ts';
 import { requireAuth, requireRole, type AuthRequest } from '../authService.ts';
+import type { DocumentQueueLike } from '../queue/index.ts';
 import {
+  getDocumentStatus,
   getFormattedDocumentHistory,
   openProtectedDocumentStream,
   processUploadedDocumentBatch,
+  rerunFailedDocumentOcr,
   runSampleDocumentIntake,
 } from '../services/documentService.ts';
 import { z } from '../zodSetup.ts';
@@ -30,7 +34,10 @@ const upload = multer({
   },
 });
 
-export function createDocumentsRouter(options: { storage: StorageProvider }): Router {
+export function createDocumentsRouter(options: {
+  storage: StorageProvider;
+  queue?: DocumentQueueLike;
+}): Router {
   const router = express.Router();
 
   router.post(
@@ -56,17 +63,20 @@ export function createDocumentsRouter(options: { storage: StorageProvider }): Ro
       const rawLang = typeof req.body?.languageHint === 'string' ? req.body.languageHint : 'eng+hin';
       const languageHint: 'eng' | 'hin' | 'eng+hin' =
         rawLang === 'eng' || rawLang === 'hin' || rawLang === 'eng+hin' ? rawLang : 'eng+hin';
+      const documentKindHint = normalizeDocumentKindHint(req.body?.documentKind);
 
-      const { anyAccepted, firstError, results } = await processUploadedDocumentBatch({
+      const { anyAccepted, firstError, documentIds, results } = await processUploadedDocumentBatch({
         files,
         languageHint,
+        documentKindHint,
         userId: req.authUser!.id,
         actorLabel: `${req.authUser!.fullName} (${req.authUser!.role})`,
         storage: options.storage,
+        queue: options.queue,
       });
 
-      res.status(anyAccepted ? 201 : 400).json({
-        ...(anyAccepted ? {} : { error: firstError || 'Uploaded file failed validation.' }),
+      res.status(anyAccepted ? 202 : 400).json({
+        ...(anyAccepted ? { documentIds } : { error: firstError || 'Uploaded file failed validation.' }),
         results,
       });
     },
@@ -118,6 +128,58 @@ export function createDocumentsRouter(options: { storage: StorageProvider }): Ro
     } catch (error) {
       console.error('Failed to list documents:', error);
       res.status(500).json({ error: 'Failed to retrieve processing history.' });
+    }
+  });
+
+  router.post(
+    '/documents/:id/rerun-ocr',
+    requireAuth,
+    requireRole('administrator', 'officer'),
+    async (req: AuthRequest, res) => {
+      const docId = Number(req.params.id);
+      if (!Number.isInteger(docId) || docId <= 0) {
+        res.status(400).json({ error: 'Invalid document ID.' });
+        return;
+      }
+
+      try {
+        const outcome = await rerunFailedDocumentOcr({
+          docId,
+          userId: req.authUser!.id,
+          actorLabel: `${req.authUser!.fullName} (${req.authUser!.role})`,
+          storage: options.storage,
+        });
+
+        if (!outcome.ok) {
+          res.status(outcome.status).json({ error: outcome.error });
+          return;
+        }
+
+        res.json(outcome.result);
+      } catch (error) {
+        console.error('Failed to re-run OCR:', error);
+        res.status(500).json({ error: 'Failed to re-run OCR for this document.' });
+      }
+    },
+  );
+
+  router.get('/documents/:id/status', requireAuth, async (req: AuthRequest, res) => {
+    const docId = Number(req.params.id);
+    if (!Number.isInteger(docId) || docId <= 0) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+
+    try {
+      const status = await getDocumentStatus(docId);
+      if (!status) {
+        res.status(404).json({ error: 'Document not found.' });
+        return;
+      }
+      res.json(status);
+    } catch (error) {
+      console.error('Failed to fetch document status:', error);
+      res.status(500).json({ error: 'Failed to retrieve document processing status.' });
     }
   });
 

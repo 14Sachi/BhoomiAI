@@ -1,0 +1,26 @@
+{
+  "id": "eval_23",
+  "documentFile": "docs/eval_23.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "degraded_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Degraded English scan (skew 2.3deg, blur 1, scale 0.76, speckles 210).",
+  "fields": {
+    "ownerName": "Degraded Holder Two",
+    "surveyNumber": "SYN-230/4A",
+    "khasraNumber": "SYN-23/2",
+    "khataNumber": "KH-2302",
+    "area": "4.10",
+    "areaUnit": "Acre",
+    "village": "Fadedgaon",
+    "tehsil": "West Taluk",
+    "district": "Demodist",
+    "landType": "Irrigated Agricultural",
+    "ownershipDetails": "Occupancy Synthetic",
+    "mutationNumber": "MUT-SYN-230",
+    "registrationNumber": "REG-SYN-2302"
+  }
+}

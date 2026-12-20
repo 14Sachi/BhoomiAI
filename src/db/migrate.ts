@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool, type PoolConfig } from 'pg';
+import { createExplicitDbError, formatDbErrorMessage } from './connectionError.ts';
 
 export const MIGRATIONS_DIR = path.resolve(process.cwd(), 'drizzle');
 
@@ -75,6 +76,8 @@ export async function runDatabaseMigrations(options?: {
   try {
     const migrationDb = drizzle(targetPool);
     await runMigrate(migrationDb, { migrationsFolder });
+  } catch (err) {
+    throw createExplicitDbError(err, options?.env);
   } finally {
     if (ownPool) {
       await targetPool.end().catch(() => {});
@@ -83,7 +86,9 @@ export async function runDatabaseMigrations(options?: {
 }
 
 const __filename = fileURLToPath(import.meta.url);
-const isDirectRun = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === __filename;
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+const isDirectRun =
+  invokedPath === __filename && /^migrate\.(?:ts|js|mjs|cjs)$/.test(path.basename(invokedPath));
 if (isDirectRun) {
   runDatabaseMigrations()
     .then(() => {
@@ -93,7 +98,7 @@ if (isDirectRun) {
     .catch((err) => {
       console.error(
         '[BhoomiAI] Database migration failed:',
-        err instanceof Error ? err.message : 'unknown error',
+        formatDbErrorMessage(err),
       );
       process.exit(1);
     });

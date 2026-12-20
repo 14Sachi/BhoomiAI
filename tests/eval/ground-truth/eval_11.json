@@ -1,0 +1,26 @@
+{
+  "id": "eval_11",
+  "documentFile": "docs/eval_11.txt",
+  "documentType": "plain_text",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Hindi residential extract with वर्ग मीटर, दाखिल खारिज, and रजिस्ट्री labels.",
+  "fields": {
+    "ownerName": "मॉडल क्रेता ग्यारह",
+    "surveyNumber": "318/ग",
+    "khasraNumber": "64/3",
+    "khataNumber": "1110",
+    "area": "240.00",
+    "areaUnit": "Sq. Meter",
+    "village": "डमीवाडी",
+    "tehsil": "पूर्व तहसील",
+    "district": "नमूनाज़िला",
+    "landType": "Residential",
+    "ownershipDetails": "पूर्ण स्वामित्व (कृत्रिम)",
+    "mutationNumber": "दख-SYN-11",
+    "registrationNumber": "रज-SYN-011"
+  }
+}

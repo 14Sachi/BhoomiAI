@@ -1,0 +1,26 @@
+{
+  "id": "eval_22",
+  "documentFile": "docs/eval_22.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "degraded_scan",
+  "variant": "standard",
+  "split": "holdout",
+  "notes": "Degraded English scan (skew -1.8deg, blur 0.7, scale 0.82, speckles 120).",
+  "fields": {
+    "ownerName": "Degraded Holder One",
+    "surveyNumber": "SYN-220/1B",
+    "khasraNumber": "SYN-22/8",
+    "khataNumber": "KH-2201",
+    "area": "2.75",
+    "areaUnit": "Hectare",
+    "village": "Dustypur",
+    "tehsil": "Demo Tehsil",
+    "district": "Testnagar",
+    "landType": "Agricultural",
+    "ownershipDetails": "Bhumidhar Synthetic",
+    "mutationNumber": "MUT-SYN-220",
+    "registrationNumber": "REG-SYN-2201"
+  }
+}

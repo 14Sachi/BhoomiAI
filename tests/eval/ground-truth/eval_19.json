@@ -1,0 +1,26 @@
+{
+  "id": "eval_19",
+  "documentFile": "docs/eval_19.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "clean_scan",
+  "variant": "standard",
+  "split": "holdout",
+  "notes": "Clean high-contrast English PNG scan rendered from SVG.",
+  "fields": {
+    "ownerName": "Fixture Scan Gamma",
+    "surveyNumber": "SYN-190/4",
+    "khasraNumber": "SYN-19/5",
+    "khataNumber": "KH-1903",
+    "area": "210.50",
+    "areaUnit": "Sq. Meter",
+    "village": "Examplegaon",
+    "tehsil": "Model Taluka",
+    "district": "Mockpur",
+    "landType": "Residential",
+    "ownershipDetails": "Freehold Synthetic",
+    "mutationNumber": "MUT-SYN-190",
+    "registrationNumber": "REG-SYN-1903"
+  }
+}

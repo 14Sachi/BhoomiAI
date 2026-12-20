@@ -6,12 +6,85 @@ import { promisify } from 'node:util';
 
 const gunzipAsync = promisify(gunzip);
 
-export const TESSDATA_CACHE_DIR = path.resolve(
-  process.cwd(),
-  process.env['BHOOMI_TESSDATA_DIR'] || path.join('uploads', 'tessdata'),
-);
+export function resolveTessdataDir(overrideDir?: string): string {
+  return path.resolve(
+    process.cwd(),
+    overrideDir ?? (process.env['BHOOMI_TESSDATA_DIR'] || path.join('uploads', 'tessdata')),
+  );
+}
+
+export const TESSDATA_CACHE_DIR = resolveTessdataDir();
 
 export const DEFAULT_TESSDATA_LANGS = ['eng', 'hin'] as const;
+
+export function getConfiguredTessdataLanguages(): string[] {
+  const raw = process.env['BHOOMI_TESSDATA_LANGS']?.trim();
+  if (!raw) return [...DEFAULT_TESSDATA_LANGS];
+  const parsed = raw
+    .split(/[,+\s]+/)
+    .map((l) => l.trim().replace(/[^a-z0-9_]/gi, ''))
+    .filter(Boolean);
+  return parsed.length > 0 ? Array.from(new Set(parsed)) : [...DEFAULT_TESSDATA_LANGS];
+}
+
+export interface TessdataLanguageStatus {
+  available: boolean;
+  sizeBytes: number;
+  path: string;
+}
+
+export interface TessdataInspectionResult {
+  dir: string;
+  allAvailable: boolean;
+  missing: string[];
+  languages: Record<string, TessdataLanguageStatus>;
+}
+
+export async function inspectTessdataStatus(
+  langs: readonly string[] = getConfiguredTessdataLanguages(),
+  cacheDir: string = resolveTessdataDir(),
+): Promise<TessdataInspectionResult> {
+  const resolvedDir = path.resolve(cacheDir);
+  const uniqueLangs = Array.from(
+    new Set(
+      langs
+        .flatMap((entry) => entry.split('+'))
+        .map((l) => l.trim().replace(/[^a-z0-9_]/gi, ''))
+        .filter(Boolean),
+    ),
+  );
+
+  const languages: Record<string, TessdataLanguageStatus> = {};
+  const missing: string[] = [];
+
+  for (const lang of uniqueLangs) {
+    const filePath = path.join(resolvedDir, `${lang}.traineddata`);
+    try {
+      const stat = await fs.stat(filePath);
+      const available = stat.isFile() && stat.size > 0;
+      languages[lang] = {
+        available,
+        sizeBytes: available ? stat.size : 0,
+        path: filePath,
+      };
+      if (!available) missing.push(lang);
+    } catch {
+      languages[lang] = {
+        available: false,
+        sizeBytes: 0,
+        path: filePath,
+      };
+      missing.push(lang);
+    }
+  }
+
+  return {
+    dir: resolvedDir,
+    allAvailable: missing.length === 0,
+    missing,
+    languages,
+  };
+}
 
 const inFlightDownloads = new Map<string, Promise<string>>();
 
@@ -63,9 +136,10 @@ async function downloadSingleLanguage(lang: string, cacheDir: string): Promise<s
  * instead of committing large binary model files into git.
  */
 export async function ensureTessdataDownloaded(
-  langs: readonly string[] = DEFAULT_TESSDATA_LANGS,
-  cacheDir: string = TESSDATA_CACHE_DIR,
+  langs: readonly string[] = getConfiguredTessdataLanguages(),
+  cacheDir: string = resolveTessdataDir(),
 ): Promise<string[]> {
+  const resolvedDir = path.resolve(cacheDir);
   const uniqueLangs = Array.from(
     new Set(
       langs
@@ -77,10 +151,10 @@ export async function ensureTessdataDownloaded(
 
   const results: string[] = [];
   for (const lang of uniqueLangs) {
-    const key = `${cacheDir}:${lang}`;
+    const key = `${resolvedDir}:${lang}`;
     let promise = inFlightDownloads.get(key);
     if (!promise) {
-      promise = downloadSingleLanguage(lang, cacheDir).finally(() => {
+      promise = downloadSingleLanguage(lang, resolvedDir).finally(() => {
         inFlightDownloads.delete(key);
       });
       inFlightDownloads.set(key, promise);
@@ -91,7 +165,10 @@ export async function ensureTessdataDownloaded(
 }
 
 const __filename = fileURLToPath(import.meta.url);
-const isDirectRun = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === __filename;
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+const isDirectRun =
+  invokedPath === __filename &&
+  /^tessdataManager\.(?:ts|js|mjs|cjs)$/.test(path.basename(invokedPath));
 if (isDirectRun) {
   const cliLangs = process.argv.slice(2);
   const langs = cliLangs.length > 0 ? cliLangs : DEFAULT_TESSDATA_LANGS;

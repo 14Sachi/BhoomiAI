@@ -1,0 +1,26 @@
+{
+  "id": "eval_05",
+  "documentFile": "docs/eval_05.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Multi-column pipe-delimited lines and alternate revenue labels (Gat, Khewat, Extent, Ferfar, Deed).",
+  "fields": {
+    "ownerName": "Demo Pattadar Five",
+    "surveyNumber": "SYN-502/1",
+    "khasraNumber": "SYN-55/9",
+    "khataNumber": "KW-SYN-5005",
+    "area": "1.25",
+    "areaUnit": "Hectare",
+    "village": "Altgram",
+    "tehsil": "West Taluk",
+    "district": "Testnagar",
+    "landType": "Industrial",
+    "ownershipDetails": "Industrial Lease (Synthetic)",
+    "mutationNumber": "FER-SYN-505",
+    "registrationNumber": "DEED-SYN-5005"
+  }
+}

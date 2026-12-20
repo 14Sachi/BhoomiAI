@@ -1,0 +1,26 @@
+{
+  "id": "eval_35",
+  "documentFile": "docs/eval_35.png",
+  "documentType": "scanned_image",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "degraded_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Degraded Hindi/Devanagari scan (skew 2.8deg, blur 0.85, scale 0.78, speckles 330).",
+  "fields": {
+    "ownerName": "नमूना स्वामी पैंतीस",
+    "surveyNumber": "350/1",
+    "khasraNumber": "30/2",
+    "khataNumber": "3004",
+    "area": "2.50",
+    "areaUnit": "Bigha",
+    "village": "सैंपलखेड़ा",
+    "tehsil": "उत्तर प्रखंड",
+    "district": "परीक्षणनगर",
+    "landType": "Unirrigated Agricultural",
+    "ownershipDetails": "स्थायी पट्टा",
+    "mutationNumber": "नाम-350",
+    "registrationNumber": "निब-3504"
+  }
+}

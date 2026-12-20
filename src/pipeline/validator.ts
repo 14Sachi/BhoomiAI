@@ -1,5 +1,6 @@
 import {
   DEFAULT_VALIDATION_SETTINGS,
+  type DocumentKindHint,
   type ExtractedFieldDTO,
   type SystemValidationSettings,
   type ValidationIssueDTO,
@@ -71,14 +72,18 @@ export function validateLandRecord(
   extractedFields: ExtractedFieldDTO[],
   existingRecords: ExistingRecordCandidate[],
   settings: SystemValidationSettings = DEFAULT_VALIDATION_SETTINGS,
+  options?: { documentKind?: DocumentKindHint },
 ): ValidationReport {
   const issues: ValidationIssueDTO[] = [];
+  const documentKind: DocumentKindHint = options?.documentKind ?? 'land_record_extract';
+  const isSaleDeed = documentKind === 'sale_deed';
 
   // 1. Required field checks
   const requiredChecks: Array<{
     field: keyof ValidatableRecordInput;
     label: string;
     suggestion: string;
+    warningOnlyForSaleDeed?: boolean;
   }> = [
     {
       field: 'ownerName',
@@ -89,6 +94,7 @@ export function validateLandRecord(
       field: 'surveyNumber',
       label: 'Survey Number',
       suggestion: 'Enter the Survey / Gat number from the source register.',
+      warningOnlyForSaleDeed: true,
     },
     {
       field: 'village',
@@ -100,11 +106,14 @@ export function validateLandRecord(
   for (const check of requiredChecks) {
     const val = record[check.field];
     if (val === null || val === undefined || String(val).trim() === '') {
+      const asWarning = Boolean(isSaleDeed && check.warningOnlyForSaleDeed);
       issues.push({
         fieldName: String(check.field),
-        ruleCode: 'REQUIRED_FIELD_MISSING',
-        severity: 'error',
-        description: `Required field "${check.label}" could not be extracted from the document.`,
+        ruleCode: asWarning ? 'SALE_DEED_FIELD_MISSING' : 'REQUIRED_FIELD_MISSING',
+        severity: asWarning ? 'warning' : 'error',
+        description: asWarning
+          ? `Sale deed is missing "${check.label}" (often listed on a later page or property schedule).`
+          : `Required field "${check.label}" could not be extracted from the document.`,
         suggestedCorrection: check.suggestion,
       });
     }
@@ -129,9 +138,11 @@ export function validateLandRecord(
     if (record.area === null || !Number.isFinite(record.area)) {
       issues.push({
         fieldName: 'area',
-        ruleCode: 'REQUIRED_AREA_MISSING',
-        severity: 'error',
-        description: 'Required field "Plot Area" is missing.',
+        ruleCode: isSaleDeed ? 'SALE_DEED_AREA_MISSING' : 'REQUIRED_AREA_MISSING',
+        severity: isSaleDeed ? 'warning' : 'error',
+        description: isSaleDeed
+          ? 'Sale deed is missing "Plot Area" (often listed on a later page or property schedule).'
+          : 'Required field "Plot Area" is missing.',
         suggestedCorrection: 'Enter the numeric land area along with its measurement unit.',
       });
     }

@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, CheckSquare, ExternalLink } from 'lucide-react';
+import { ArrowLeft, CheckSquare, ExternalLink, RefreshCw } from 'lucide-react';
 import {
   ConfidenceText,
   SeverityText,
@@ -10,8 +10,10 @@ import {
   formatBytes,
   formatDateTime,
 } from '../components/StatusText.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useI18n } from '../context/I18nContext.tsx';
 import type { TranslationKey } from '../i18n/en.ts';
+import { getDisplayOcrFailureText } from '../pipeline/ocrFailure.ts';
 import { bhoomiApi, fetchProtectedFileBlob } from '../services/api.ts';
 import {
   isRecordIncomplete,
@@ -24,6 +26,8 @@ export function RecordDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const recordId = Number(id);
   const { t } = useI18n();
+  const { user } = useAuth();
+  const canRerunOcr = user?.role === 'administrator' || user?.role === 'officer';
 
   const [record, setRecord] = useState<LandRecordDetail | null>(null);
   const [originalFile, setOriginalFile] = useState<{
@@ -33,49 +37,71 @@ export function RecordDetailsPage() {
   } | null>(null);
   const [processedImageUrl, setProcessedImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [rerunning, setRerunning] = useState(false);
+  const [rerunFeedback, setRerunFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      if (!Number.isInteger(recordId) || recordId <= 0) {
-        setError('Invalid record ID.');
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setError(null);
+  const loadRecord = useCallback(async () => {
+    if (!Number.isInteger(recordId) || recordId <= 0) {
+      setError('Invalid record ID.');
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await bhoomiApi.getRecordDetail(recordId);
+      setRecord(res.record);
+
       try {
-        const res = await bhoomiApi.getRecordDetail(recordId);
-        if (!active) return;
-        setRecord(res.record);
-
-        try {
-          const orig = await fetchProtectedFileBlob(res.record.document.id, 'original');
-          if (active) setOriginalFile(orig);
-        } catch {
-          // ignore file preview load failure
-        }
-
-        if (res.record.document.hasProcessedImage) {
-          try {
-            const proc = await fetchProtectedFileBlob(res.record.document.id, 'processed');
-            if (active) setProcessedImageUrl(proc.url);
-          } catch {
-            // ignore
-          }
-        }
-      } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load record details.');
-      } finally {
-        if (active) setLoading(false);
+        const orig = await fetchProtectedFileBlob(res.record.document.id, 'original');
+        setOriginalFile(orig);
+      } catch {
+        // ignore file preview load failure
       }
-    };
-    load();
-    return () => {
-      active = false;
-    };
+
+      if (res.record.document.hasProcessedImage) {
+        try {
+          const proc = await fetchProtectedFileBlob(res.record.document.id, 'processed');
+          setProcessedImageUrl(proc.url);
+        } catch {
+          // ignore
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load record details.');
+    } finally {
+      setLoading(false);
+    }
   }, [recordId]);
+
+  useEffect(() => {
+    void loadRecord();
+  }, [loadRecord]);
+
+  const handleRerunOcr = async () => {
+    if (!record) return;
+    setRerunning(true);
+    setRerunFeedback(null);
+    try {
+      const res = await bhoomiApi.rerunDocumentOcr(record.document.id);
+      await loadRecord();
+      setRerunFeedback({
+        type: res.processingStatus === 'failed' ? 'error' : 'success',
+        message:
+          res.processingStatus === 'failed'
+            ? res.errorMessage || 'OCR failed again.'
+            : `Re-run OCR completed${res.meanConfidence != null ? ` (${res.meanConfidence.toFixed(1)}%)` : ''}.${res.warning ? ` ${res.warning}` : ''}`,
+      });
+    } catch (err) {
+      setRerunFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to re-run OCR.',
+      });
+    } finally {
+      setRerunning(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -130,7 +156,14 @@ export function RecordDetailsPage() {
             <ConfidenceText
               score={record.overallConfidence}
               tier={record.confidenceTier}
-              isIncomplete={isRecordIncomplete(record)}
+              isIncomplete={isRecordIncomplete(record, record.documentKindHint)}
+              ocrConfidence={record.ocr?.meanConfidence ?? record.ocrConfidence}
+              extractionConfidence={record.extractionConfidence}
+              extractedFieldCount={record.extractedFieldCount}
+              ocrStatus={record.ocr?.processingStatus ?? record.ocrStatus}
+              processingStatus={record.document.processingStatus}
+              failureReason={record.ocr?.failureReason ?? record.ocrFailureReason}
+              errorInfo={record.ocr?.errorInfo ?? record.document.errorMessage}
             />
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
@@ -139,14 +172,45 @@ export function RecordDetailsPage() {
           </div>
         </div>
 
-        <Link
-          to={`/verification/${record.id}`}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors whitespace-nowrap self-start sm:self-auto"
-        >
-          <CheckSquare className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>{t('detail.openWorkspace')}</span>
-        </Link>
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+          {canRerunOcr &&
+            (record.document.processingStatus === 'failed' ||
+              record.ocr?.processingStatus === 'failed') && (
+              <button
+                type="button"
+                disabled={rerunning}
+                onClick={handleRerunOcr}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#0F1D2B] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${rerunning ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{rerunning ? 'Re-running OCR…' : 'Re-run OCR'}</span>
+              </button>
+            )}
+          <Link
+            to={`/verification/${record.id}`}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded-md transition-colors whitespace-nowrap"
+          >
+            <CheckSquare className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{t('detail.openWorkspace')}</span>
+          </Link>
+        </div>
       </div>
+
+      {rerunFeedback && (
+        <div
+          role={rerunFeedback.type === 'error' ? 'alert' : 'status'}
+          className={`p-3.5 rounded-md border text-sm ${
+            rerunFeedback.type === 'success'
+              ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
+              : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+          }`}
+        >
+          {rerunFeedback.message}
+        </div>
+      )}
 
       {/* Section 1: Document Information & Protected Previews */}
       <section className="bg-white border border-[#DCE3E0] rounded-lg p-5 space-y-4">
@@ -178,6 +242,37 @@ export function RecordDetailsPage() {
           <div>
             <dt className="text-[#4B5B6B]">{t('detail.languageHint')}</dt>
             <dd className="mt-1 font-mono text-[#0F1D2B]">{record.document.languageHint}</dd>
+          </div>
+          <div>
+            <dt className="text-[#4B5B6B]">{t('upload.documentKindLabel')}</dt>
+            <dd className="mt-1 font-medium text-[#0F1D2B]">
+              {record.documentKindHint === 'sale_deed'
+                ? t('upload.kindSaleDeed')
+                : t('upload.kindExtract')}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[#4B5B6B]">OCR Confidence</dt>
+            <dd className="mt-1 font-mono tabular-nums font-medium text-[#0F1D2B]">
+              {record.ocr?.processingStatus === 'failed' ||
+              record.document.processingStatus === 'failed'
+                ? getDisplayOcrFailureText(
+                    record.ocr?.failureReason ?? record.ocrFailureReason,
+                    record.ocr?.errorInfo ?? record.document.errorMessage,
+                    record.ocr?.processingStatus ?? 'failed',
+                  )
+                : (record.ocr?.meanConfidence ?? record.ocrConfidence) != null
+                  ? `${(record.ocr?.meanConfidence ?? record.ocrConfidence ?? 0).toFixed(1)}%`
+                  : '—'}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[#4B5B6B]">Field Extraction Confidence</dt>
+            <dd className="mt-1 font-mono tabular-nums font-medium text-[#0F1D2B]">
+              {record.extractedFieldCount === 0
+                ? '0.0% (0 fields extracted)'
+                : `${(record.extractionConfidence ?? 0).toFixed(1)}% (${record.extractedFieldCount ?? 0} fields)`}
+            </dd>
           </div>
         </dl>
 
@@ -324,6 +419,27 @@ export function RecordDetailsPage() {
                   </tr>
                 );
               })}
+              {(record.buyerName || record.buyerField || record.documentKindHint === 'sale_deed') && (
+                <tr className="hover:bg-[#FAFBFB] bg-[#F8FAF9]/60">
+                  <td className="py-2.5 px-4 text-xs font-medium text-[#334155] whitespace-nowrap">
+                    Buyer / Purchaser
+                  </td>
+                  <td className="py-2.5 px-4 text-sm text-[#0F1D2B]">
+                    {record.buyerName || (
+                      <span className="text-[#526271] italic">{t('common.notFound')}</span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-4 text-xs text-[#4B5B6B] capitalize whitespace-nowrap">
+                    {(record.buyerField?.status ?? 'not_found').replace('_', ' ')}
+                  </td>
+                  <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-[#0F1D2B] whitespace-nowrap">
+                    {(record.buyerField?.confidence ?? 0).toFixed(0)}%
+                  </td>
+                  <td className="py-2.5 px-4 font-mono text-xs text-[#4B5B6B] max-w-md truncate">
+                    {record.buyerField?.sourceSnippet || '—'}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -341,11 +457,28 @@ export function RecordDetailsPage() {
                 <span>Engine: {record.ocr.engine}</span>
                 <span>Language: {record.ocr.languageUsed}</span>
                 <span>Status: {record.ocr.processingStatus}</span>
-                <span>Confidence: {record.ocr.meanConfidence.toFixed(1)}%</span>
+                {record.ocr.processingStatus === 'failed' ||
+                record.document.processingStatus === 'failed' ? (
+                  <span className="text-[#B91C1C] font-semibold">
+                    {getDisplayOcrFailureText(
+                      record.ocr.failureReason,
+                      record.ocr.errorInfo ?? record.document.errorMessage,
+                      record.ocr.processingStatus,
+                    )}
+                  </span>
+                ) : (
+                  <span>Confidence: {record.ocr.meanConfidence.toFixed(1)}%</span>
+                )}
                 <span>Time: {record.ocr.processingTimeMs}ms</span>
               </div>
               {record.ocr.errorInfo && (
-                <p className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] p-2.5 rounded">
+                <p
+                  className={`text-xs p-2.5 rounded border ${
+                    record.ocr.processingStatus === 'failed'
+                      ? 'text-[#991B1B] bg-[#FEF2F2] border-[#FECACA]'
+                      : 'text-[#92400E] bg-[#FFFBEB] border-[#FDE68A]'
+                  }`}
+                >
                   {record.ocr.errorInfo}
                 </p>
               )}

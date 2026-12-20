@@ -1,0 +1,26 @@
+{
+  "id": "eval_16",
+  "documentFile": "docs/eval_16.txt",
+  "documentType": "plain_text",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "holdout",
+  "notes": "Intentionally missing required surveyNumber and village (tests incomplete routing and calibration).",
+  "fields": {
+    "ownerName": "डेमो सोलह",
+    "surveyNumber": null,
+    "khasraNumber": "161/4",
+    "khataNumber": null,
+    "area": "1.15",
+    "areaUnit": "Hectare",
+    "village": null,
+    "tehsil": null,
+    "district": "टेस्टनगर",
+    "landType": null,
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": null
+  }
+}

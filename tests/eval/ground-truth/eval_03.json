@@ -1,0 +1,26 @@
+{
+  "id": "eval_03",
+  "documentFile": "docs/eval_03.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "standard",
+  "split": "holdout",
+  "notes": "Clean English residential plot abstract with Sq. Meter unit.",
+  "fields": {
+    "ownerName": "Fixture Buyer Three",
+    "surveyNumber": "SYN-309/B",
+    "khasraNumber": "SYN-33/1",
+    "khataNumber": "KH-SYN-3003",
+    "area": "185.75",
+    "areaUnit": "Sq. Meter",
+    "village": "Examplegaon",
+    "tehsil": "Model Taluka",
+    "district": "Mockpur",
+    "landType": "Residential",
+    "ownershipDetails": "Freehold Plot (Synthetic)",
+    "mutationNumber": "MUT-SYN-303",
+    "registrationNumber": "REG-SYN-3003"
+  }
+}

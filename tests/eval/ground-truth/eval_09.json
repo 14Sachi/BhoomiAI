@@ -1,0 +1,26 @@
+{
+  "id": "eval_09",
+  "documentFile": "docs/eval_09.txt",
+  "documentType": "plain_text",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Standard Hindi Khatauni with Devanagari numerals and all 13 fields.",
+  "fields": {
+    "ownerName": "नमूना धारक नौ",
+    "surveyNumber": "152/1",
+    "khasraNumber": "45/क",
+    "khataNumber": "00901",
+    "area": "3.20",
+    "areaUnit": "Hectare",
+    "village": "नमूनाग्राम",
+    "tehsil": "परीक्षण तहसील",
+    "district": "नमूनानगर",
+    "landType": "Irrigated Agricultural",
+    "ownershipDetails": "संक्रमणीय भूमिधर (कृत्रिम)",
+    "mutationNumber": "नाम-SYN-09",
+    "registrationNumber": "निब-SYN-009"
+  }
+}

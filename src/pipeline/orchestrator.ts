@@ -19,18 +19,29 @@ import {
 } from '../storage/storageProvider.ts';
 import {
   DEFAULT_VALIDATION_SETTINGS,
+  type DocumentKindHint,
   type DocumentType,
   type PipelineStageRecord,
   type SystemValidationSettings,
 } from '../types/bhoomi.ts';
 import { assessConfidenceAndRoute } from './confidenceRouter.ts';
+import {
+  attachDocumentKindHintToStages,
+  DEFAULT_DOCUMENT_KIND_HINT,
+  resolveDocumentKindHint,
+} from './documentKind.ts';
 import { extractLandRecordFields, mergeWithVisionExtraction } from './extractor.ts';
 import {
   classifyLandDocument,
   getDefaultClassifierState,
   type SerializedMlClassifierState,
 } from './localMlEngine.ts';
-import { runOcrEngine } from './ocrEngine.ts';
+import {
+  encodeOcrFailureInfo,
+  formatOcrFailureLabel,
+  parseOcrFailureReason,
+} from './ocrFailure.ts';
+import { runOcrEngine, type TessdataDownloaderFn } from './ocrEngine.ts';
 import { preprocessDocumentBuffer } from './preprocessor.ts';
 import { validateLandRecord, type ExistingRecordCandidate } from './validator.ts';
 
@@ -99,6 +110,7 @@ export interface ProcessDocumentInput {
   mimeType: string;
   fileSizeBytes: number;
   documentType: DocumentType;
+  documentKindHint?: DocumentKindHint;
   languageHint: 'eng' | 'hin' | 'eng+hin';
   uploadedByUserId: number | null;
   actorLabel: string;
@@ -110,76 +122,208 @@ export interface ProcessDocumentResult {
   landRecordId: number | null;
   processingStatus: 'completed' | 'failed';
   errorMessage: string | null;
+  skipped?: boolean;
+  ocrStatus?: 'completed' | 'partial' | 'failed' | null;
+  failureReason?: string | null;
+  meanConfidence?: number | null;
+  warning?: string | null;
 }
 
-/**
- * Coordinates the complete 7-stage BhoomiAI document processing pipeline:
- * Upload -> Preprocessing -> OCR -> Extraction -> Validation -> Verification Routing -> Storage
- */
-export async function orchestrateDocumentProcessing(
-  input: ProcessDocumentInput,
-): Promise<ProcessDocumentResult> {
-  const storage = input.storage ?? getStorageProvider();
-  const stages: PipelineStageRecord[] = [];
-  const uploadStart = Date.now();
+export interface ProcessQueuedDocumentOptions {
+  storage?: StorageProvider;
+  actorLabel?: string;
+  actorUserId?: number | null;
+  isFinalAttempt?: boolean;
+  throwOnError?: boolean;
+  forceRerun?: boolean;
+  tessdataDownloader?: TessdataDownloaderFn;
+  ocrModeOverride?: 'hybrid_tiered' | 'local_only' | 'vision_first';
+}
 
-  const [docRow] = await db
-    .insert(documents)
-    .values({
-      originalFilename: input.originalFilename,
-      storedFilename: input.storedFilename,
-      mimeType: input.mimeType,
-      fileSizeBytes: input.fileSizeBytes,
-      documentType: input.documentType,
-      languageHint: input.languageHint,
-      uploadedByUserId: input.uploadedByUserId,
-      processingStatus: 'processing',
-      currentStage: 'upload',
+type DocumentRow = typeof documents.$inferSelect;
+
+async function persistStageProgress(
+  documentId: number,
+  currentStage: string,
+  stages: PipelineStageRecord[],
+  extra?: Partial<typeof documents.$inferInsert>,
+): Promise<void> {
+  await db
+    .update(documents)
+    .set({
+      ...extra,
+      currentStage,
+      pipelineStages: stages,
+      updatedAt: new Date(),
     })
-    .returning();
+    .where(eq(documents.id, documentId));
+}
 
-  stages.push({
-    stage: 'upload',
-    label: 'Document Upload & File Validation',
-    status: 'completed',
-    durationMs: Math.max(1, Date.now() - uploadStart),
-    summary: `Validated ${input.documentType} (${(input.fileSizeBytes / 1024).toFixed(1)} KB). Original archived untouched.`,
-  });
+async function executePipelineForDocument(
+  docRow: DocumentRow,
+  initialStages: PipelineStageRecord[],
+  options: ProcessQueuedDocumentOptions,
+): Promise<ProcessDocumentResult> {
+  const storage = options.storage ?? getStorageProvider();
+  const isFinalAttempt = options.isFinalAttempt ?? true;
+  const throwOnError = options.throwOnError ?? false;
+  const stages: PipelineStageRecord[] = [...initialStages];
 
-  await recordAuditLog({
-    actorUserId: input.uploadedByUserId,
-    actorLabel: input.actorLabel,
-    action: 'document_uploaded',
-    entityType: 'document',
-    entityId: docRow.id,
-    details: {
-      filename: input.originalFilename,
-      documentType: input.documentType,
-      fileSizeBytes: input.fileSizeBytes,
-      languageHint: input.languageHint,
-    },
-  });
+  const forceRerun = options.forceRerun ?? false;
+  const previousDocStatus = docRow.processingStatus;
+  const documentKindHint = resolveDocumentKindHint(stages, docRow.preprocessingMeta);
+
+  // Idempotency guard: if a land_records row already exists for this document,
+  // never re-run OCR or create duplicate ocr_results / land_records rows unless explicitly re-running.
+  const [existingRecord] = await db
+    .select({ id: landRecords.id })
+    .from(landRecords)
+    .where(eq(landRecords.documentId, docRow.id))
+    .limit(1);
+
+  if (existingRecord && !forceRerun) {
+    if (docRow.processingStatus === 'failed') {
+      return {
+        documentId: docRow.id,
+        landRecordId: existingRecord.id,
+        processingStatus: 'failed',
+        errorMessage: docRow.errorMessage,
+        skipped: true,
+      };
+    }
+    if (docRow.processingStatus !== 'completed') {
+      await db
+        .update(documents)
+        .set({
+          processingStatus: 'completed',
+          currentStage: 'storage',
+          errorMessage: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(documents.id, docRow.id));
+    }
+    return {
+      documentId: docRow.id,
+      landRecordId: existingRecord.id,
+      processingStatus: 'completed',
+      errorMessage: null,
+      skipped: true,
+    };
+  }
+
+  await db
+    .update(documents)
+    .set({
+      processingStatus: 'processing',
+      updatedAt: new Date(),
+    })
+    .where(eq(documents.id, docRow.id));
 
   try {
     const settings = await getSystemSettings();
 
     // Stage 2: Preprocessing
     const prepStart = Date.now();
-    await db
-      .update(documents)
-      .set({ currentStage: 'preprocessing', updatedAt: new Date() })
-      .where(eq(documents.id, docRow.id));
+    await persistStageProgress(docRow.id, 'preprocessing', stages);
 
-    const outputBase = path.parse(input.storedFilename).name;
-    const originalStream = await storage.getStream(originalStorageKey(input.storedFilename));
+    const outputBase = path.parse(docRow.storedFilename).name;
+    const originalStream = await storage.getStream(originalStorageKey(docRow.storedFilename));
     const originalBuffer = await streamToBuffer(originalStream);
 
-    const prepOut = await preprocessDocumentBuffer(
-      originalBuffer,
-      input.documentType,
-      outputBase,
-      null,
-    );
+    let prepOut: Awaited<ReturnType<typeof preprocessDocumentBuffer>>;
+    try {
+      prepOut = await preprocessDocumentBuffer(
+        originalBuffer,
+        docRow.documentType as DocumentType,
+        outputBase,
+        null,
+      );
+    } catch (prepError) {
+      const detail =
+        prepError instanceof Error ? prepError.message : 'Image preprocessing failed.';
+      const encodedError = encodeOcrFailureInfo('preprocess_error', detail);
+      const failureLabel = formatOcrFailureLabel('preprocess_error');
+
+      const prepStageIndex = stages.findIndex((s) => s.stage === 'preprocessing');
+      const prepFailedEntry: PipelineStageRecord = {
+        stage: 'preprocessing',
+        label: 'Image Preprocessing',
+        status: 'failed',
+        durationMs: Math.max(1, Date.now() - prepStart),
+        summary: failureLabel,
+      };
+      if (prepStageIndex >= 0) {
+        stages[prepStageIndex] = prepFailedEntry;
+      } else {
+        stages.push(prepFailedEntry);
+      }
+
+      await db
+        .insert(ocrResults)
+        .values({
+          documentId: docRow.id,
+          engine: 'sharp-preprocessor',
+          languageUsed: docRow.languageHint,
+          rawText: '',
+          meanConfidence: 0,
+          wordCount: 0,
+          lineCount: 0,
+          wordConfidences: [],
+          processingStatus: 'failed',
+          processingTimeMs: Math.max(1, Date.now() - prepStart),
+          errorInfo: encodedError,
+        })
+        .onConflictDoUpdate({
+          target: ocrResults.documentId,
+          set: {
+            engine: 'sharp-preprocessor',
+            languageUsed: docRow.languageHint,
+            rawText: '',
+            meanConfidence: 0,
+            wordCount: 0,
+            lineCount: 0,
+            wordConfidences: [],
+            processingStatus: 'failed',
+            processingTimeMs: Math.max(1, Date.now() - prepStart),
+            errorInfo: encodedError,
+          },
+        });
+
+      await db
+        .update(documents)
+        .set({
+          processingStatus: 'failed',
+          currentStage: 'preprocessing',
+          errorMessage: encodedError,
+          pipelineStages: stages,
+          updatedAt: new Date(),
+        })
+        .where(eq(documents.id, docRow.id));
+
+      await recordAuditLog({
+        actorUserId: options.actorUserId ?? docRow.uploadedByUserId,
+        actorLabel: options.actorLabel ?? 'System Pipeline',
+        action: forceRerun ? 'ocr_rerun' : 'processing_failed',
+        entityType: 'document',
+        entityId: docRow.id,
+        details: {
+          previousStatus: previousDocStatus,
+          newStatus: 'failed',
+          failureReason: 'preprocess_error',
+          error: detail,
+        },
+      });
+
+      return {
+        documentId: docRow.id,
+        landRecordId: existingRecord?.id ?? null,
+        processingStatus: 'failed',
+        errorMessage: encodedError,
+        ocrStatus: 'failed',
+        failureReason: 'preprocess_error',
+        meanConfidence: 0,
+      };
+    }
 
     if (prepOut.processedFilename && prepOut.processedBuffer) {
       await storage.put(processedStorageKey(prepOut.processedFilename), prepOut.processedBuffer, {
@@ -187,7 +331,8 @@ export async function orchestrateDocumentProcessing(
       });
     }
 
-    stages.push({
+    const prepStageIndex = stages.findIndex((s) => s.stage === 'preprocessing');
+    const prepStageEntry: PipelineStageRecord = {
       stage: 'preprocessing',
       label: 'Image Preprocessing',
       status: prepOut.metadata.applied ? 'completed' : 'skipped',
@@ -195,31 +340,37 @@ export async function orchestrateDocumentProcessing(
       summary: prepOut.metadata.applied
         ? `Applied ${prepOut.metadata.operations.length} operations (${prepOut.metadata.operations.slice(0, 4).join(', ')}).`
         : prepOut.metadata.notes || 'Skipped for non-image format.',
-    });
+    };
+    if (prepStageIndex >= 0) {
+      stages[prepStageIndex] = prepStageEntry;
+    } else {
+      stages.push(prepStageEntry);
+    }
 
-    await db
-      .update(documents)
-      .set({
-        processedFilename: prepOut.processedFilename,
-        preprocessingMeta: prepOut.metadata,
-        currentStage: 'ocr',
-        updatedAt: new Date(),
-      })
-      .where(eq(documents.id, docRow.id));
+    await persistStageProgress(docRow.id, 'ocr', stages, {
+      processedFilename: prepOut.processedFilename,
+      preprocessingMeta: prepOut.metadata,
+    });
 
     // Stage 3: Tiered Hybrid OCR / Text Extraction
     const ocrStart = Date.now();
-    const ocrOut = await runOcrEngine(input.storedFilename, input.documentType, input.languageHint, {
-      fileBuffer: originalBuffer,
-      originalMimeType: input.mimeType,
-      restoredBuffer: prepOut.processedBuffer ?? null,
-      secondaryBinarizedBuffer: prepOut.secondaryBinarizedBuffer ?? null,
-      qualityAssessment: prepOut.metadata.qualityAssessment,
-      processedDir: null,
-      outputBasename: outputBase,
-      ocrMode: settings.ocrMode,
-      escalationThreshold: settings.localEscalationConfidenceThreshold,
-    });
+    const ocrOut = await runOcrEngine(
+      docRow.storedFilename,
+      docRow.documentType as DocumentType,
+      docRow.languageHint as 'eng' | 'hin' | 'eng+hin',
+      {
+        fileBuffer: originalBuffer,
+        originalMimeType: docRow.mimeType,
+        restoredBuffer: prepOut.processedBuffer ?? null,
+        secondaryBinarizedBuffer: prepOut.secondaryBinarizedBuffer ?? null,
+        qualityAssessment: prepOut.metadata.qualityAssessment,
+        processedDir: null,
+        outputBasename: outputBase,
+        ocrMode: options.ocrModeOverride ?? settings.ocrMode,
+        escalationThreshold: settings.localEscalationConfidenceThreshold,
+        tessdataDownloader: options.tessdataDownloader,
+      },
+    );
 
     // Persist generated/promoted processed image buffer to StorageProvider when available
     const finalProcessedFilename = ocrOut.generatedProcessedFilename ?? prepOut.processedFilename;
@@ -234,66 +385,95 @@ export async function orchestrateDocumentProcessing(
     // If a scanned PDF or DOCX with embedded images generated a preprocessed image during OCR, save it on the document record
     if (ocrOut.generatedProcessedFilename || ocrOut.generatedPreprocessingMeta) {
       const updatedMeta = ocrOut.generatedPreprocessingMeta ?? prepOut.metadata;
-      await db
-        .update(documents)
-        .set({
-          processedFilename: ocrOut.generatedProcessedFilename ?? prepOut.processedFilename,
-          preprocessingMeta: updatedMeta,
-          updatedAt: new Date(),
-        })
-        .where(eq(documents.id, docRow.id));
-
-      // Update Stage 2 summary to reflect rasterized PDF/DOCX image restoration
       const prepStage = stages.find((s) => s.stage === 'preprocessing');
       if (prepStage && updatedMeta.applied) {
         prepStage.status = 'completed';
         prepStage.summary = `Quality: ${updatedMeta.qualityAssessment ?? 'analyzed'} · Applied ${updatedMeta.operations.length} restoration operations.`;
       }
+      await persistStageProgress(docRow.id, 'ocr', stages, {
+        processedFilename: ocrOut.generatedProcessedFilename ?? prepOut.processedFilename,
+        preprocessingMeta: updatedMeta,
+      });
     }
 
-    await db.insert(ocrResults).values({
-      documentId: docRow.id,
-      engine: ocrOut.engine,
-      languageUsed: ocrOut.languageUsed,
-      rawText: ocrOut.rawText,
-      meanConfidence: ocrOut.meanConfidence,
-      wordCount: ocrOut.wordCount,
-      lineCount: ocrOut.lineCount,
-      wordConfidences: ocrOut.wordConfidences,
-      processingStatus: ocrOut.processingStatus,
-      processingTimeMs: ocrOut.processingTimeMs,
-      errorInfo: ocrOut.errorInfo,
-    });
+    await db
+      .insert(ocrResults)
+      .values({
+        documentId: docRow.id,
+        engine: ocrOut.engine,
+        languageUsed: ocrOut.languageUsed,
+        rawText: ocrOut.rawText,
+        meanConfidence: ocrOut.meanConfidence,
+        wordCount: ocrOut.wordCount,
+        lineCount: ocrOut.lineCount,
+        wordConfidences: ocrOut.wordConfidences,
+        processingStatus: ocrOut.processingStatus,
+        processingTimeMs: ocrOut.processingTimeMs,
+        errorInfo: ocrOut.errorInfo,
+      })
+      .onConflictDoUpdate({
+        target: ocrResults.documentId,
+        set: {
+          engine: ocrOut.engine,
+          languageUsed: ocrOut.languageUsed,
+          rawText: ocrOut.rawText,
+          meanConfidence: ocrOut.meanConfidence,
+          wordCount: ocrOut.wordCount,
+          lineCount: ocrOut.lineCount,
+          wordConfidences: ocrOut.wordConfidences,
+          processingStatus: ocrOut.processingStatus,
+          processingTimeMs: ocrOut.processingTimeMs,
+          errorInfo: ocrOut.errorInfo,
+        },
+      });
 
-    stages.push({
+    const ocrFailureReason =
+      ocrOut.processingStatus === 'failed'
+        ? (ocrOut.failureReason ?? parseOcrFailureReason(ocrOut.errorInfo, ocrOut.processingStatus))
+        : null;
+    const ocrFailed = ocrOut.processingStatus === 'failed';
+    const ocrFailureHeadline = ocrFailureReason
+      ? formatOcrFailureLabel(ocrFailureReason)
+      : 'OCR failed: engine error';
+
+    const ocrStageIndex = stages.findIndex((s) => s.stage === 'ocr');
+    const ocrStageEntry: PipelineStageRecord = {
       stage: 'ocr',
       label: 'OCR & Text Extraction',
-      status: ocrOut.processingStatus === 'failed' ? 'failed' : 'completed',
+      status: ocrFailed ? 'failed' : 'completed',
       durationMs: Math.max(1, Date.now() - ocrStart),
-      summary: `${ocrOut.engine} (${ocrOut.languageUsed}): ${ocrOut.wordCount} words, ${ocrOut.meanConfidence}% mean confidence.`,
-    });
+      summary: ocrFailed
+        ? ocrFailureHeadline
+        : `${ocrOut.engine} (${ocrOut.languageUsed}): ${ocrOut.wordCount} words, ${ocrOut.meanConfidence}% mean confidence.${ocrOut.warning ? ` Warning: ${ocrOut.warning}` : ''}`,
+    };
+    if (ocrStageIndex >= 0) {
+      stages[ocrStageIndex] = ocrStageEntry;
+    } else {
+      stages.push(ocrStageEntry);
+    }
 
     await recordAuditLog({
-      actorUserId: null,
-      actorLabel: 'System Pipeline',
-      action: 'ocr_completed',
+      actorUserId: options.actorUserId ?? null,
+      actorLabel: options.actorLabel ?? 'System Pipeline',
+      action: forceRerun ? 'ocr_rerun' : ocrFailed ? 'ocr_failed' : 'ocr_completed',
       entityType: 'document',
       entityId: docRow.id,
       details: {
         engine: ocrOut.engine,
         languageUsed: ocrOut.languageUsed,
+        degradedFromLanguage: ocrOut.degradedFromLanguage ?? null,
         wordCount: ocrOut.wordCount,
         meanConfidence: ocrOut.meanConfidence,
         status: ocrOut.processingStatus,
+        failureReason: ocrFailureReason,
+        warning: ocrOut.warning ?? null,
+        previousStatus: forceRerun ? previousDocStatus : undefined,
       },
     });
 
     // Stage 4: Structured Information Extraction
     const extStart = Date.now();
-    await db
-      .update(documents)
-      .set({ currentStage: 'extraction', updatedAt: new Date() })
-      .where(eq(documents.id, docRow.id));
+    await persistStageProgress(docRow.id, 'extraction', stages);
 
     const mlModel = await getLocalMlModelState();
     const mlClassification = classifyLandDocument(ocrOut.rawText, mlModel);
@@ -301,20 +481,23 @@ export async function orchestrateDocumentProcessing(
     const extraction = mergeWithVisionExtraction(deterministicExt, ocrOut.aiExtractedFields);
     const extractedCount = extraction.fields.filter((f) => f.status !== 'not_found').length;
 
-    stages.push({
+    const extStageEntry: PipelineStageRecord = {
       stage: 'extraction',
       label: 'ML Classification & Field Extraction',
       status: 'completed',
       durationMs: Math.max(1, Date.now() - extStart),
       summary: `Local ML classified as ${mlClassification.label} (${mlClassification.confidence}%). Extracted ${extractedCount} of ${extraction.fields.length} structured fields.`,
-    });
+    };
+    const extStageIndex = stages.findIndex((s) => s.stage === 'extraction');
+    if (extStageIndex >= 0) {
+      stages[extStageIndex] = extStageEntry;
+    } else {
+      stages.push(extStageEntry);
+    }
 
     // Stage 5: Validation & Duplicate Detection
     const valStart = Date.now();
-    await db
-      .update(documents)
-      .set({ currentStage: 'validation', updatedAt: new Date() })
-      .where(eq(documents.id, docRow.id));
+    await persistStageProgress(docRow.id, 'validation', stages);
 
     const existingRows = await db
       .select({
@@ -334,153 +517,245 @@ export async function orchestrateDocumentProcessing(
       extraction.fields,
       existingRows as ExistingRecordCandidate[],
       settings,
+      { documentKind: documentKindHint },
     );
 
-    stages.push({
+    const valStageEntry: PipelineStageRecord = {
       stage: 'validation',
       label: 'Validation & Duplicate Detection',
       status: 'completed',
       durationMs: Math.max(1, Date.now() - valStart),
       summary: `Status: ${validation.validationStatus}. ${validation.issues.length} finding(s)${validation.hasDuplicateRisk ? ' (duplicate risk flagged)' : ''}.`,
-    });
+    };
+    const valStageIndex = stages.findIndex((s) => s.stage === 'validation');
+    if (valStageIndex >= 0) {
+      stages[valStageIndex] = valStageEntry;
+    } else {
+      stages.push(valStageEntry);
+    }
 
     // Stage 6: Confidence Scoring & Verification Routing
     const routeStart = Date.now();
+    await persistStageProgress(docRow.id, 'verification_routing', stages);
+
     const routing = assessConfidenceAndRoute(
       ocrOut.meanConfidence,
       extraction.fields,
       validation.validationStatus,
       validation.hasDuplicateRisk,
       settings,
+      { forceLowTier: Boolean(ocrOut.degradedFromLanguage), documentKind: documentKindHint },
     );
 
-    stages.push({
+    const routeStageEntry: PipelineStageRecord = {
       stage: 'verification_routing',
       label: 'Confidence & Review Routing',
-      status: 'completed',
+      status: ocrFailed ? 'failed' : 'completed',
       durationMs: Math.max(1, Date.now() - routeStart),
-      summary: `${routing.overallConfidence}% (${routing.confidenceTier}) → ${routing.verificationStatus === 'auto_processed' ? 'Auto-Processed' : 'Human Verification Queue'}.`,
-    });
+      summary: ocrFailed
+        ? ocrFailureHeadline
+        : `${routing.overallConfidence}% (${routing.confidenceTier}) → ${routing.verificationStatus === 'auto_processed' ? 'Auto-Processed' : 'Human Verification Queue'}.`,
+    };
+    const routeStageIndex = stages.findIndex((s) => s.stage === 'verification_routing');
+    if (routeStageIndex >= 0) {
+      stages[routeStageIndex] = routeStageEntry;
+    } else {
+      stages.push(routeStageEntry);
+    }
 
-    // Stage 7: Persist structured Land Record, Extracted Fields, and Validation Results
+    // Stage 7: Persist structured Land Record, Extracted Fields, and Validation Results idempotently
     const storeStart = Date.now();
-    const [recordRow] = await db
-      .insert(landRecords)
-      .values({
-        documentId: docRow.id,
-        ownerName: extraction.structured.ownerName,
-        surveyNumber: extraction.structured.surveyNumber,
-        khasraNumber: extraction.structured.khasraNumber,
-        khataNumber: extraction.structured.khataNumber,
-        area: extraction.structured.area,
-        areaRaw: extraction.structured.areaRaw,
-        areaUnit: extraction.structured.areaUnit,
-        village: extraction.structured.village,
-        tehsil: extraction.structured.tehsil,
-        district: extraction.structured.district,
-        landType: extraction.structured.landType,
-        ownershipDetails: extraction.structured.ownershipDetails,
-        mutationNumber: extraction.structured.mutationNumber,
-        registrationNumber: extraction.structured.registrationNumber,
-        overallConfidence: routing.overallConfidence,
-        confidenceTier: routing.confidenceTier,
-        validationStatus: validation.validationStatus,
-        verificationStatus: routing.verificationStatus,
-        hasDuplicateRisk: validation.hasDuplicateRisk,
-        reviewNotes: routing.routingReason,
-      })
-      .returning();
+    await persistStageProgress(docRow.id, 'storage', stages);
 
-    if (extraction.fields.length > 0) {
-      await db.insert(extractedFields).values(
-        extraction.fields.map((f) => ({
-          landRecordId: recordRow.id,
-          fieldName: f.fieldName,
-          extractedValue: f.extractedValue,
-          status: f.status,
-          confidence: f.confidence,
-          sourceSnippet: f.sourceSnippet,
-          extractionMethod: f.extractionMethod,
-        })),
-      );
+    const recordPayload = {
+      ownerName: extraction.structured.ownerName,
+      surveyNumber: extraction.structured.surveyNumber,
+      khasraNumber: extraction.structured.khasraNumber,
+      khataNumber: extraction.structured.khataNumber,
+      area: extraction.structured.area,
+      areaRaw: extraction.structured.areaRaw,
+      areaUnit: extraction.structured.areaUnit,
+      village: extraction.structured.village,
+      tehsil: extraction.structured.tehsil,
+      district: extraction.structured.district,
+      landType: extraction.structured.landType,
+      ownershipDetails: extraction.structured.ownershipDetails,
+      mutationNumber: extraction.structured.mutationNumber,
+      registrationNumber: extraction.structured.registrationNumber,
+      overallConfidence: ocrFailed ? 0 : routing.overallConfidence,
+      confidenceTier: ocrFailed ? 'low' : routing.confidenceTier,
+      validationStatus: ocrFailed ? 'failed' : validation.validationStatus,
+      verificationStatus: ocrFailed ? 'pending_verification' : routing.verificationStatus,
+      hasDuplicateRisk: validation.hasDuplicateRisk,
+      reviewNotes: ocrFailed
+        ? (ocrOut.errorInfo ?? ocrFailureHeadline)
+        : ocrOut.warning
+          ? `${ocrOut.warning} ${routing.routingReason}`
+          : routing.routingReason,
+    };
+
+    let recordRow: typeof landRecords.$inferSelect | undefined;
+    let createdNewRecord = false;
+
+    if (existingRecord && forceRerun) {
+      const [updatedRow] = await db
+        .update(landRecords)
+        .set({
+          ...recordPayload,
+          updatedAt: new Date(),
+        })
+        .where(eq(landRecords.id, existingRecord.id))
+        .returning();
+      recordRow = updatedRow;
+    } else {
+      const insertedRecords = await db
+        .insert(landRecords)
+        .values({
+          documentId: docRow.id,
+          ...recordPayload,
+        })
+        .onConflictDoNothing({ target: landRecords.documentId })
+        .returning();
+
+      recordRow = insertedRecords[0];
+      createdNewRecord = Boolean(recordRow);
+
+      if (!recordRow) {
+        const [concurrentRow] = await db
+          .select()
+          .from(landRecords)
+          .where(eq(landRecords.documentId, docRow.id))
+          .limit(1);
+        recordRow = concurrentRow;
+      }
     }
 
-    if (validation.issues.length > 0) {
-      await db.insert(validationResults).values(
-        validation.issues.map((issue) => ({
-          landRecordId: recordRow.id,
-          fieldName: issue.fieldName,
-          ruleCode: issue.ruleCode,
-          severity: issue.severity,
-          description: issue.description,
-          suggestedCorrection: issue.suggestedCorrection,
-          duplicateRecordId: issue.duplicateRecordId ?? null,
-          duplicateType: issue.duplicateType ?? null,
-        })),
-      );
+    if ((createdNewRecord || forceRerun) && recordRow) {
+      if (forceRerun) {
+        await db.delete(extractedFields).where(eq(extractedFields.landRecordId, recordRow.id));
+        await db.delete(validationResults).where(eq(validationResults.landRecordId, recordRow.id));
+      }
+
+      const fieldsToPersist = extraction.buyerField
+        ? [...extraction.fields, extraction.buyerField]
+        : extraction.fields;
+      if (fieldsToPersist.length > 0) {
+        await db.insert(extractedFields).values(
+          fieldsToPersist.map((f) => ({
+            landRecordId: recordRow!.id,
+            fieldName: f.fieldName,
+            extractedValue: f.extractedValue,
+            status: f.status,
+            confidence: f.confidence,
+            sourceSnippet: f.sourceSnippet,
+            extractionMethod: f.extractionMethod,
+          })),
+        );
+      }
+
+      if (validation.issues.length > 0) {
+        await db.insert(validationResults).values(
+          validation.issues.map((issue) => ({
+            landRecordId: recordRow!.id,
+            fieldName: issue.fieldName,
+            ruleCode: issue.ruleCode,
+            severity: issue.severity,
+            description: issue.description,
+            suggestedCorrection: issue.suggestedCorrection,
+            duplicateRecordId: issue.duplicateRecordId ?? null,
+            duplicateType: issue.duplicateType ?? null,
+          })),
+        );
+      }
     }
 
-    stages.push({
+    const storageStageEntry: PipelineStageRecord = {
       stage: 'storage',
       label: 'PostgreSQL Record Storage',
       status: 'completed',
       durationMs: Math.max(1, Date.now() - storeStart),
-      summary: `Saved Land Record #${recordRow.id} with ${extraction.fields.length} field entries.`,
-    });
+      summary: `${forceRerun && existingRecord ? 'Updated' : 'Saved'} Land Record #${recordRow.id} with ${extraction.fields.length} field entries.`,
+    };
+    const storageStageIndex = stages.findIndex((s) => s.stage === 'storage');
+    if (storageStageIndex >= 0) {
+      stages[storageStageIndex] = storageStageEntry;
+    } else {
+      stages.push(storageStageEntry);
+    }
+
+    const finalDocStatus: 'completed' | 'failed' = ocrFailed ? 'failed' : 'completed';
+    const finalDocError: string | null = ocrFailed
+      ? (ocrOut.errorInfo ?? ocrFailureHeadline)
+      : ocrOut.warning ?? null;
 
     await db
       .update(documents)
       .set({
-        processingStatus: 'completed',
-        currentStage: 'storage',
+        processingStatus: finalDocStatus,
+        currentStage: ocrFailed ? 'ocr' : 'storage',
+        errorMessage: finalDocError,
         pipelineStages: stages,
         updatedAt: new Date(),
       })
       .where(eq(documents.id, docRow.id));
 
-    await recordAuditLog({
-      actorUserId: input.uploadedByUserId,
-      actorLabel: 'System Pipeline',
-      action: 'record_created_from_pipeline',
-      entityType: 'land_record',
-      entityId: recordRow.id,
-      details: {
-        documentId: docRow.id,
-        overallConfidence: routing.overallConfidence,
-        confidenceTier: routing.confidenceTier,
-        validationStatus: validation.validationStatus,
-        verificationStatus: routing.verificationStatus,
-        issueCount: validation.issues.length,
-        hasDuplicateRisk: validation.hasDuplicateRisk,
-      },
-    });
+    if (createdNewRecord) {
+      await recordAuditLog({
+        actorUserId: options.actorUserId ?? docRow.uploadedByUserId,
+        actorLabel: options.actorLabel ?? 'System Pipeline',
+        action: ocrFailed ? 'processing_failed' : 'record_created_from_pipeline',
+        entityType: 'land_record',
+        entityId: recordRow.id,
+        details: {
+          documentId: docRow.id,
+          overallConfidence: recordPayload.overallConfidence,
+          confidenceTier: recordPayload.confidenceTier,
+          validationStatus: recordPayload.validationStatus,
+          verificationStatus: recordPayload.verificationStatus,
+          issueCount: validation.issues.length,
+          hasDuplicateRisk: validation.hasDuplicateRisk,
+          failureReason: ocrFailureReason,
+        },
+      });
+    }
 
     return {
       documentId: docRow.id,
       landRecordId: recordRow.id,
-      processingStatus: 'completed',
-      errorMessage: null,
+      processingStatus: finalDocStatus,
+      errorMessage: finalDocError,
+      skipped: !createdNewRecord && !forceRerun,
+      ocrStatus: ocrOut.processingStatus,
+      failureReason: ocrFailureReason,
+      meanConfidence: ocrOut.meanConfidence,
+      warning: ocrOut.warning ?? null,
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unexpected processing error.';
     await db
       .update(documents)
       .set({
-        processingStatus: 'failed',
+        processingStatus: isFinalAttempt ? 'failed' : 'queued',
         errorMessage: message,
         pipelineStages: stages,
         updatedAt: new Date(),
       })
       .where(eq(documents.id, docRow.id));
 
-    await recordAuditLog({
-      actorUserId: input.uploadedByUserId,
-      actorLabel: 'System Pipeline',
-      action: 'processing_failed',
-      entityType: 'document',
-      entityId: docRow.id,
-      details: { error: message },
-    });
+    if (isFinalAttempt) {
+      await recordAuditLog({
+        actorUserId: docRow.uploadedByUserId,
+        actorLabel: 'System Pipeline',
+        action: 'processing_failed',
+        entityType: 'document',
+        entityId: docRow.id,
+        details: { error: message },
+      });
+    }
+
+    if (throwOnError) {
+      throw error;
+    }
 
     return {
       documentId: docRow.id,
@@ -489,6 +764,137 @@ export async function orchestrateDocumentProcessing(
       errorMessage: message,
     };
   }
+}
+
+/**
+ * Processes an already-uploaded queued document row (called by pg-boss workers).
+ * Safe to invoke multiple times: completed documents with an existing land record are no-ops.
+ */
+export async function processQueuedDocument(
+  documentId: number,
+  options: ProcessQueuedDocumentOptions = {},
+): Promise<ProcessDocumentResult> {
+  const [docRow] = await db
+    .select()
+    .from(documents)
+    .where(eq(documents.id, documentId))
+    .limit(1);
+
+  if (!docRow) {
+    throw new Error(`Queued document #${documentId} was not found.`);
+  }
+
+  const existingStages: PipelineStageRecord[] = Array.isArray(docRow.pipelineStages)
+    ? (docRow.pipelineStages as PipelineStageRecord[])
+    : [
+        {
+          stage: 'upload' as const,
+          label: 'Document Upload & File Validation',
+          status: 'completed' as const,
+          durationMs: 1,
+          summary: `Validated ${docRow.documentType} (${(docRow.fileSizeBytes / 1024).toFixed(1)} KB). Original archived untouched.`,
+        },
+      ];
+
+  return executePipelineForDocument(docRow, existingStages, options);
+}
+
+/**
+ * Idempotently re-runs OCR and downstream extraction/validation/routing for an existing
+ * document, updating existing ocr_results and land_records rows in place without duplicates.
+ */
+export async function rerunDocumentOcr(
+  documentId: number,
+  options: ProcessQueuedDocumentOptions = {},
+): Promise<ProcessDocumentResult> {
+  const [docRow] = await db
+    .select()
+    .from(documents)
+    .where(eq(documents.id, documentId))
+    .limit(1);
+
+  if (!docRow) {
+    throw new Error(`Document #${documentId} was not found.`);
+  }
+
+  const existingStages: PipelineStageRecord[] = Array.isArray(docRow.pipelineStages)
+    ? (docRow.pipelineStages as PipelineStageRecord[])
+    : [
+        {
+          stage: 'upload' as const,
+          label: 'Document Upload & File Validation',
+          status: 'completed' as const,
+          durationMs: 1,
+          summary: `Validated ${docRow.documentType} (${(docRow.fileSizeBytes / 1024).toFixed(1)} KB). Original archived untouched.`,
+        },
+      ];
+
+  return executePipelineForDocument(docRow, existingStages, {
+    ...options,
+    forceRerun: true,
+    isFinalAttempt: true,
+    throwOnError: false,
+  });
+}
+
+/**
+ * Coordinates the complete 7-stage BhoomiAI document processing pipeline synchronously
+ * (creates the documents row and runs stages 2-7 inline; used by sample batch seeding).
+ */
+export async function orchestrateDocumentProcessing(
+  input: ProcessDocumentInput,
+): Promise<ProcessDocumentResult> {
+  const uploadStart = Date.now();
+
+  const [docRow] = await db
+    .insert(documents)
+    .values({
+      originalFilename: input.originalFilename,
+      storedFilename: input.storedFilename,
+      mimeType: input.mimeType,
+      fileSizeBytes: input.fileSizeBytes,
+      documentType: input.documentType,
+      languageHint: input.languageHint,
+      uploadedByUserId: input.uploadedByUserId,
+      processingStatus: 'processing',
+      currentStage: 'upload',
+    })
+    .returning();
+
+  const documentKindHint = input.documentKindHint ?? DEFAULT_DOCUMENT_KIND_HINT;
+  const initialStages: PipelineStageRecord[] = attachDocumentKindHintToStages(
+    [
+      {
+        stage: 'upload',
+        label: 'Document Upload & File Validation',
+        status: 'completed',
+        durationMs: Math.max(1, Date.now() - uploadStart),
+        summary: `Validated ${input.documentType} (${(input.fileSizeBytes / 1024).toFixed(1)} KB). Original archived untouched.`,
+      },
+    ],
+    documentKindHint,
+  );
+
+  await recordAuditLog({
+    actorUserId: input.uploadedByUserId,
+    actorLabel: input.actorLabel,
+    action: 'document_uploaded',
+    entityType: 'document',
+    entityId: docRow.id,
+    details: {
+      filename: input.originalFilename,
+      documentType: input.documentType,
+      fileSizeBytes: input.fileSizeBytes,
+      languageHint: input.languageHint,
+    },
+  });
+
+  return executePipelineForDocument(docRow, initialStages, {
+    storage: input.storage,
+    actorLabel: input.actorLabel,
+    isFinalAttempt: true,
+    throwOnError: false,
+  });
 }
 
 /**
@@ -522,15 +928,30 @@ export async function revalidateStoredLandRecord(landRecordId: number): Promise<
     .from(landRecords)
     .where(ne(landRecords.id, landRecordId));
 
-  const mappedFields = fieldRows.map((f) => ({
-    fieldName: f.fieldName as any,
-    extractedValue: f.correctedValue ?? f.extractedValue,
-    correctedValue: f.correctedValue,
-    status: f.status as any,
-    confidence: f.confidence,
-    sourceSnippet: f.sourceSnippet,
-    extractionMethod: f.extractionMethod,
-  }));
+  const [docRow] = await db
+    .select({
+      pipelineStages: documents.pipelineStages,
+      preprocessingMeta: documents.preprocessingMeta,
+    })
+    .from(documents)
+    .where(eq(documents.id, record.documentId))
+    .limit(1);
+  const documentKindHint = resolveDocumentKindHint(
+    docRow?.pipelineStages,
+    docRow?.preprocessingMeta,
+  );
+
+  const mappedFields = fieldRows
+    .filter((f) => f.fieldName !== 'buyerName')
+    .map((f) => ({
+      fieldName: f.fieldName as any,
+      extractedValue: f.correctedValue ?? f.extractedValue,
+      correctedValue: f.correctedValue,
+      status: f.status as any,
+      confidence: f.confidence,
+      sourceSnippet: f.sourceSnippet,
+      extractionMethod: f.extractionMethod,
+    }));
 
   const validation = validateLandRecord(
     {
@@ -553,6 +974,7 @@ export async function revalidateStoredLandRecord(landRecordId: number): Promise<
     mappedFields,
     otherRecords as ExistingRecordCandidate[],
     settings,
+    { documentKind: documentKindHint },
   );
 
   const [ocrRow] = await db
@@ -567,6 +989,7 @@ export async function revalidateStoredLandRecord(landRecordId: number): Promise<
     validation.validationStatus,
     validation.hasDuplicateRisk,
     settings,
+    { documentKind: documentKindHint },
   );
 
   await db.delete(validationResults).where(eq(validationResults.landRecordId, landRecordId));

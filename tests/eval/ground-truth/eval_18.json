@@ -1,0 +1,26 @@
+{
+  "id": "eval_18",
+  "documentFile": "docs/eval_18.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "clean_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Clean high-contrast English PNG scan rendered from SVG.",
+  "fields": {
+    "ownerName": "Sample Scan Beta",
+    "surveyNumber": "SYN-180/2B",
+    "khasraNumber": "SYN-18/3",
+    "khataNumber": "KH-1802",
+    "area": "3.40",
+    "areaUnit": "Acre",
+    "village": "Testwadi",
+    "tehsil": "North Block",
+    "district": "Demodist",
+    "landType": "Irrigated Agricultural",
+    "ownershipDetails": "Joint Holding Synthetic",
+    "mutationNumber": "MUT-SYN-180",
+    "registrationNumber": "REG-SYN-1802"
+  }
+}

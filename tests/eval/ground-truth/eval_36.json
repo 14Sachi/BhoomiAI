@@ -1,0 +1,26 @@
+{
+  "id": "eval_36",
+  "documentFile": "docs/eval_36.png",
+  "documentType": "scanned_image",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "degraded_scan",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Degraded Hindi/Devanagari scan (skew -1.5deg, blur 1.35, scale 0.72, speckles 310).",
+  "fields": {
+    "ownerName": "कृत्रिम धारक छत्तीस",
+    "surveyNumber": "360/4",
+    "khasraNumber": null,
+    "khataNumber": "3105",
+    "area": "0.95",
+    "areaUnit": "Hectare",
+    "village": "मोकमपुर",
+    "tehsil": "दक्षिण तहसील",
+    "district": "नमूनानगर",
+    "landType": "Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": "नाम-360",
+    "registrationNumber": null
+  }
+}

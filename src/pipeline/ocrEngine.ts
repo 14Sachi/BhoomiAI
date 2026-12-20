@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,14 +9,30 @@ import type {
   DocumentType,
   ExtractedFieldDTO,
   OcrEngineTier,
+  OcrFailureReason,
   OcrRoutingMode,
   PreprocessingMetadata,
 } from '../types/bhoomi.ts';
 import { extractLandRecordFields } from './extractor.ts';
 import { MAX_PDF_PAGES } from './fileValidator.ts';
 import { isGeminiVisionAvailable, runGeminiVisionOcr } from './geminiVisionOcr.ts';
+import { classifyOcrFailureReason, encodeOcrFailureInfo } from './ocrFailure.ts';
 import { preprocessImageBuffer } from './preprocessor.ts';
-import { ensureTessdataDownloaded, TESSDATA_CACHE_DIR } from './tessdataManager.ts';
+import { ensureTessdataDownloaded, resolveTessdataDir } from './tessdataManager.ts';
+
+export type { OcrFailureReason };
+
+export type TessdataDownloaderFn = (
+  langs: readonly string[],
+  cacheDir?: string,
+) => Promise<string[]>;
+
+class TessdataUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TessdataUnavailableError';
+  }
+}
 
 export interface OcrExecutionResult {
   engine: string;
@@ -29,6 +46,9 @@ export interface OcrExecutionResult {
   processingStatus: 'completed' | 'partial' | 'failed';
   processingTimeMs: number;
   errorInfo: string | null;
+  failureReason?: OcrFailureReason | null;
+  warning?: string | null;
+  degradedFromLanguage?: string | null;
   // Updated preprocessing artifacts when OCR rasterizes a scanned PDF or extracts embedded DOCX images
   generatedProcessedFilename?: string | null;
   generatedProcessedBuffer?: Buffer | null;
@@ -56,14 +76,64 @@ interface SingleImageOcrPass {
   wordConfidences: Array<{ text: string; confidence: number }>;
 }
 
+interface ResolvedOcrLanguage {
+  effectiveLang: string;
+  degradedFromLanguage: string | null;
+  warning: string | null;
+}
+
+async function resolveAvailableOcrLanguage(
+  langCode: string,
+  downloader: TessdataDownloaderFn = ensureTessdataDownloaded,
+  cacheDir: string = resolveTessdataDir(),
+): Promise<ResolvedOcrLanguage> {
+  const parts = Array.from(
+    new Set(
+      langCode
+        .split('+')
+        .map((l) => l.trim())
+        .filter(Boolean),
+    ),
+  );
+
+  if (parts.length === 2 && parts.includes('eng') && parts.includes('hin')) {
+    try {
+      await downloader(['eng'], cacheDir);
+    } catch (engErr) {
+      const msg = engErr instanceof Error ? engErr.message : String(engErr);
+      throw new TessdataUnavailableError(`English language data ('eng') unavailable: ${msg}`);
+    }
+
+    try {
+      await downloader(['hin'], cacheDir);
+      return { effectiveLang: 'eng+hin', degradedFromLanguage: null, warning: null };
+    } catch (hinErr) {
+      const msg = hinErr instanceof Error ? hinErr.message : String(hinErr);
+      return {
+        effectiveLang: 'eng',
+        degradedFromLanguage: 'eng+hin',
+        warning: `Hindi language data ('hin') is unavailable (${msg}); retried with English ('eng') only. Confidence tier capped at low.`,
+      };
+    }
+  }
+
+  try {
+    await downloader(parts, cacheDir);
+    return { effectiveLang: parts.join('+'), degradedFromLanguage: null, warning: null };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new TessdataUnavailableError(`Language data ('${parts.join('+')}') unavailable: ${msg}`);
+  }
+}
+
 async function recognizeSingleImage(
   imageInput: string | Buffer,
   langCode: string,
+  cacheDir: string,
 ): Promise<SingleImageOcrPass> {
-  await ensureTessdataDownloaded([langCode]);
   const { createWorker } = await import('tesseract.js');
   const worker = await createWorker(langCode, 1, {
-    cachePath: TESSDATA_CACHE_DIR,
+    cachePath: cacheDir,
     logger: () => {},
   });
 
@@ -126,13 +196,19 @@ async function runAdaptiveImageOcr(
   secondaryInput: string | Buffer | null | undefined,
   langCode: string,
   qualityAssessment: 'clear' | 'unclear' = 'clear',
+  downloader: TessdataDownloaderFn = ensureTessdataDownloaded,
 ): Promise<{
   best: SingleImageOcrPass;
   passesAttempted: number;
   selectedVariant: 'enhanced_grayscale' | 'otsu_binarized';
   promotedBuffer: Buffer | null;
+  languageUsed: string;
+  degradedFromLanguage: string | null;
+  warning: string | null;
 }> {
-  const pass1 = await recognizeSingleImage(primaryInput, langCode);
+  const cacheDir = resolveTessdataDir();
+  const resolvedLang = await resolveAvailableOcrLanguage(langCode, downloader, cacheDir);
+  const pass1 = await recognizeSingleImage(primaryInput, resolvedLang.effectiveLang, cacheDir);
 
   const shouldTrySecondPass =
     Boolean(secondaryInput) &&
@@ -144,11 +220,14 @@ async function runAdaptiveImageOcr(
       passesAttempted: 1,
       selectedVariant: 'enhanced_grayscale',
       promotedBuffer: null,
+      languageUsed: resolvedLang.effectiveLang,
+      degradedFromLanguage: resolvedLang.degradedFromLanguage,
+      warning: resolvedLang.warning,
     };
   }
 
   try {
-    const pass2 = await recognizeSingleImage(secondaryInput, langCode);
+    const pass2 = await recognizeSingleImage(secondaryInput, resolvedLang.effectiveLang, cacheDir);
     if (scoreOcrCandidate(pass2) > scoreOcrCandidate(pass1) * 1.03) {
       let promotedBuffer: Buffer | null = null;
       if (Buffer.isBuffer(secondaryInput)) {
@@ -162,6 +241,9 @@ async function runAdaptiveImageOcr(
         passesAttempted: 2,
         selectedVariant: 'otsu_binarized',
         promotedBuffer,
+        languageUsed: resolvedLang.effectiveLang,
+        degradedFromLanguage: resolvedLang.degradedFromLanguage,
+        warning: resolvedLang.warning,
       };
     }
     return {
@@ -169,6 +251,9 @@ async function runAdaptiveImageOcr(
       passesAttempted: 2,
       selectedVariant: 'enhanced_grayscale',
       promotedBuffer: null,
+      languageUsed: resolvedLang.effectiveLang,
+      degradedFromLanguage: resolvedLang.degradedFromLanguage,
+      warning: resolvedLang.warning,
     };
   } finally {
     if (typeof secondaryInput === 'string') {
@@ -282,6 +367,70 @@ async function measureDirectoryOutputBytes(
   return { totalBytes, pageFiles };
 }
 
+export interface GhostscriptLookupOptions {
+  platform?: NodeJS.Platform;
+  pathEnv?: string;
+  existsSync?: (candidate: string) => boolean;
+  readdirSync?: (dir: string) => string[];
+  programFilesDirs?: string[];
+}
+
+export function resolveGhostscriptBinary(options: GhostscriptLookupOptions = {}): string | null {
+  const platform = options.platform ?? process.platform;
+  const pathEnv = options.pathEnv ?? process.env['PATH'] ?? '';
+  const existsSync = options.existsSync ?? fsSync.existsSync;
+  const readdirSync = options.readdirSync ?? ((dir: string) => fsSync.readdirSync(dir));
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const pathDelimiter = platform === 'win32' ? ';' : ':';
+  const candidates =
+    platform === 'win32' ? ['gswin64c.exe', 'gswin32c.exe', 'gs.exe'] : ['gs'];
+
+  const dirs = pathEnv
+    .split(pathDelimiter)
+    .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
+    .filter(Boolean);
+
+  for (const dir of dirs) {
+    for (const exe of candidates) {
+      const candidatePath = pathApi.join(dir, exe);
+      if (existsSync(candidatePath)) {
+        return candidatePath;
+      }
+    }
+  }
+
+  if (platform === 'win32') {
+    const programDirs = options.programFilesDirs ?? [
+      process.env['ProgramFiles'] || 'C:\\Program Files',
+      process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+    ];
+    for (const baseDir of programDirs) {
+      const gsRoot = pathApi.join(baseDir, 'gs');
+      try {
+        const versions = readdirSync(gsRoot).sort().reverse();
+        for (const ver of versions) {
+          for (const exe of ['gswin64c.exe', 'gswin32c.exe']) {
+            const candidatePath = pathApi.join(gsRoot, ver, 'bin', exe);
+            if (existsSync(candidatePath)) {
+              return candidatePath;
+            }
+          }
+        }
+      } catch {
+        // Directory absent or unreadable; continue searching
+      }
+    }
+  }
+
+  return null;
+}
+
+function buildMissingGhostscriptMessage(platform: NodeJS.Platform = process.platform): string {
+  const checked =
+    platform === 'win32' ? 'gswin64c.exe, gswin32c.exe, or gs.exe' : 'gs';
+  return `Ghostscript binary not found (checked ${checked} in PATH${platform === 'win32' ? ' and Program Files\\gs' : ''}). Ghostscript is only required for scanned/image-only PDFs — standalone images, DOCX files, and text-layer PDFs do not depend on it.`;
+}
+
 /**
  * Rasterizes scanned / image-based PDF pages at 300 DPI using sandboxed Ghostscript (-dSAFER),
  * fixed internal filenames (no user input in arguments), strict timeout, and output size limit.
@@ -291,6 +440,11 @@ export async function rasterizePdfPages(
   tempDir: string,
   options: { timeoutMs?: number; maxOutputBytes?: number; maxPages?: number } = {},
 ): Promise<string[]> {
+  const gsBinary = resolveGhostscriptBinary();
+  if (!gsBinary) {
+    throw new Error(buildMissingGhostscriptMessage());
+  }
+
   const timeoutMs = Math.max(1, options.timeoutMs ?? GHOSTSCRIPT_TIMEOUT_MS);
   const maxOutputBytes = Math.max(1, options.maxOutputBytes ?? GHOSTSCRIPT_MAX_OUTPUT_BYTES);
   const resolvedTempDir = path.resolve(tempDir);
@@ -310,7 +464,7 @@ export async function rasterizePdfPages(
   }
 
   await new Promise<void>((resolve, reject) => {
-    const child = spawn('gs', args, {
+    const child = spawn(gsBinary, args, {
       shell: false,
       cwd: resolvedTempDir,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -378,6 +532,11 @@ export async function rasterizePdfPages(
     });
 
     child.on('error', (err) => {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        finishError(new Error(buildMissingGhostscriptMessage()));
+        return;
+      }
       finishError(err);
     });
 
@@ -430,6 +589,7 @@ export interface RunOcrOptions {
   escalationThreshold?: number;
   ghostscriptTimeoutMs?: number;
   ghostscriptMaxOutputBytes?: number;
+  tessdataDownloader?: TessdataDownloaderFn;
 }
 
 interface TieredImageOcrOutput {
@@ -441,6 +601,8 @@ interface TieredImageOcrOutput {
   engineLabel: string;
   engineTier: OcrEngineTier;
   languageUsed: string;
+  degradedFromLanguage?: string | null;
+  warning?: string | null;
   selectedVariant: 'enhanced_grayscale' | 'otsu_binarized';
   promotedBuffer?: Buffer | null;
   aiExtractedFields: ExtractedFieldDTO[] | null;
@@ -469,6 +631,7 @@ async function runTieredImageOcr(params: {
   qualityAssessment: 'clear' | 'unclear';
   ocrMode: OcrRoutingMode;
   escalationThreshold: number;
+  tessdataDownloader?: TessdataDownloaderFn;
 }): Promise<TieredImageOcrOutput> {
   const langCode =
     params.languageHint === 'hin' ? 'hin' : params.languageHint === 'eng' ? 'eng' : 'eng+hin';
@@ -547,6 +710,7 @@ async function runTieredImageOcr(params: {
     secondaryInput,
     langCode,
     params.qualityAssessment,
+    params.tessdataDownloader,
   );
 
   // In hybrid_tiered mode on a clear scan, inspect local confidence + field yield to decide whether to stay local or escalate
@@ -579,12 +743,14 @@ async function runTieredImageOcr(params: {
       wordConfidences: local.best.wordConfidences,
       engineLabel: `tesseract.js-wasm (hybrid local fast-path, ${local.passesAttempted}-pass)`,
       engineTier: 'local',
-      languageUsed: langCode,
+      languageUsed: local.languageUsed,
+      degradedFromLanguage: local.degradedFromLanguage,
+      warning: local.warning,
       selectedVariant: local.selectedVariant,
       promotedBuffer: local.promotedBuffer,
       aiExtractedFields: null,
       documentCategory: null,
-      notes: null,
+      notes: local.warning,
       routingTier: 'local_fast_path',
       escalationReason: null,
     };
@@ -601,12 +767,14 @@ async function runTieredImageOcr(params: {
         ? `tesseract.js-wasm (local-only, ${local.passesAttempted}-pass, ${local.selectedVariant})`
         : `tesseract.js-wasm (fallback, ${local.passesAttempted}-pass, ${local.selectedVariant})`,
     engineTier: 'local',
-    languageUsed: langCode,
+    languageUsed: local.languageUsed,
+    degradedFromLanguage: local.degradedFromLanguage,
+    warning: local.warning,
     selectedVariant: local.selectedVariant,
     promotedBuffer: local.promotedBuffer,
     aiExtractedFields: null,
     documentCategory: null,
-    notes: null,
+    notes: local.warning,
     routingTier: params.ocrMode === 'local_only' ? 'local_only_mode' : 'local_fast_path',
     escalationReason: null,
   };
@@ -667,9 +835,15 @@ export async function runOcrEngine(
         wordConfidences: words.slice(0, 120).map((w) => ({ text: w, confidence: 96 })),
         processingStatus: rawText.length > 0 ? 'completed' : 'failed',
         processingTimeMs: Math.max(1, Date.now() - startedAt),
-        errorInfo: rawText.length > 0 ? null : 'Text file contains no readable characters.',
+        errorInfo:
+          rawText.length > 0
+            ? null
+            : encodeOcrFailureInfo('no_text', 'Text file contains no readable characters.'),
+        failureReason: rawText.length > 0 ? null : 'no_text',
       };
     } catch (error) {
+      const failureReason = classifyOcrFailureReason(error, 'engine_error');
+      const detail = error instanceof Error ? error.message : 'Failed to read text document.';
       return {
         engine: 'utf8-text-reader',
         engineTier: 'local',
@@ -681,7 +855,8 @@ export async function runOcrEngine(
         wordConfidences: [],
         processingStatus: 'failed',
         processingTimeMs: Math.max(1, Date.now() - startedAt),
-        errorInfo: error instanceof Error ? error.message : 'Failed to read text document.',
+        errorInfo: encodeOcrFailureInfo(failureReason, detail),
+        failureReason,
       };
     }
   }
@@ -735,7 +910,11 @@ export async function runOcrEngine(
             wordConfidences: [],
             processingStatus: 'failed',
             processingTimeMs: Math.max(1, Date.now() - startedAt),
-            errorInfo: 'PDF could not be rasterized into page images for OCR.',
+            errorInfo: encodeOcrFailureInfo(
+              'preprocess_error',
+              'PDF could not be rasterized into page images for OCR.',
+            ),
+            failureReason: 'preprocess_error',
           };
         }
 
@@ -754,6 +933,8 @@ export async function runOcrEngine(
           effectiveOcrMode === 'local_only' ? 'local_only_mode' : 'local_fast_path';
         let escalationReason: string | null = null;
         let usedVision = false;
+        let degradedFromLanguage: string | null = null;
+        const warnings = new Set<string>();
 
         for (let idx = 0; idx < pageImages.length; idx++) {
           const pageBuffer = await fs.readFile(pageImages[idx]);
@@ -773,6 +954,7 @@ export async function runOcrEngine(
             qualityAssessment: prep.metadata.qualityAssessment ?? 'unclear',
             ocrMode: effectiveOcrMode,
             escalationThreshold,
+            tessdataDownloader: options.tessdataDownloader,
           });
 
           if (pageRes.aiExtractedFields) {
@@ -782,6 +964,12 @@ export async function runOcrEngine(
           if (pageRes.routingTier === 'escalated_to_vision' || pageRes.routingTier === 'vision_direct') {
             routingTier = pageRes.routingTier;
             if (pageRes.escalationReason) escalationReason = pageRes.escalationReason;
+          }
+          if (pageRes.degradedFromLanguage) {
+            degradedFromLanguage = pageRes.degradedFromLanguage;
+          }
+          if (pageRes.warning) {
+            warnings.add(pageRes.warning);
           }
 
           if (idx === 0) {
@@ -816,12 +1004,13 @@ export async function runOcrEngine(
         const processingStatus: 'completed' | 'partial' | 'failed' =
           combinedText.length === 0 ? 'failed' : meanConfidence < 45 ? 'partial' : 'completed';
 
+        const warningNote = warnings.size > 0 ? Array.from(warnings).join(' ') : null;
         return {
           engine: usedVision
             ? `ghostscript-300dpi+gemini-vision (${routingTier === 'vision_direct' ? 'direct' : 'hybrid escalated'})`
             : `ghostscript-300dpi+tesseract.js-wasm (${effectiveOcrMode === 'local_only' ? 'local-only' : 'hybrid local fast-path'})`,
           engineTier: usedVision ? 'vision' : 'local',
-          languageUsed: langCode,
+          languageUsed: degradedFromLanguage ? 'eng' : langCode,
           rawText: combinedText,
           meanConfidence,
           wordCount: totalWords,
@@ -831,10 +1020,20 @@ export async function runOcrEngine(
           processingTimeMs: Math.max(1, Date.now() - startedAt),
           errorInfo:
             combinedText.length === 0
-              ? 'Scanned PDF pages contained no legible printed text after restoration. Routed for manual verification.'
+              ? encodeOcrFailureInfo(
+                  'no_text',
+                  warningNote
+                    ? `${warningNote} Scanned PDF pages contained no legible printed text after restoration.`
+                    : 'Scanned PDF pages contained no legible printed text after restoration. Routed for manual verification.',
+                )
               : meanConfidence < 45
-                ? 'Low OCR confidence on unclear scanned PDF pages. Routed for human verification.'
-                : null,
+                ? [warningNote, 'Low OCR confidence on unclear scanned PDF pages. Routed for human verification.']
+                    .filter(Boolean)
+                    .join(' ')
+                : warningNote,
+          failureReason: combinedText.length === 0 ? 'no_text' : null,
+          warning: warningNote,
+          degradedFromLanguage,
           generatedProcessedFilename: firstProcessedFilename,
           generatedProcessedBuffer: firstProcessedBuffer,
           generatedPreprocessingMeta: firstMeta,
@@ -846,6 +1045,11 @@ export async function runOcrEngine(
         await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
       }
     } catch (error) {
+      const failureReason =
+        error instanceof TessdataUnavailableError
+          ? 'language_data_unavailable'
+          : classifyOcrFailureReason(error, 'engine_error');
+      const detail = error instanceof Error ? error.message : 'Failed to parse PDF document.';
       return {
         engine: 'pdfjs+ghostscript+tesseract',
         engineTier: 'local',
@@ -857,7 +1061,8 @@ export async function runOcrEngine(
         wordConfidences: [],
         processingStatus: 'failed',
         processingTimeMs: Math.max(1, Date.now() - startedAt),
-        errorInfo: error instanceof Error ? error.message : 'Failed to parse PDF document.',
+        errorInfo: encodeOcrFailureInfo(failureReason, detail),
+        failureReason,
       };
     }
   }
@@ -904,6 +1109,8 @@ export async function runOcrEngine(
         effectiveOcrMode === 'local_only' ? 'local_only_mode' : 'local_fast_path';
       let escalationReason: string | null = null;
       let usedVision = false;
+      let degradedFromLanguage: string | null = null;
+      const warnings = new Set<string>();
 
       for (let idx = 0; idx < mediaEntries.length; idx++) {
         const entry = mediaEntries[idx];
@@ -936,6 +1143,7 @@ export async function runOcrEngine(
             qualityAssessment: prep.metadata.qualityAssessment ?? 'unclear',
             ocrMode: effectiveOcrMode,
             escalationThreshold,
+            tessdataDownloader: options.tessdataDownloader,
           });
           imagesProcessedCount++;
 
@@ -946,6 +1154,12 @@ export async function runOcrEngine(
           if (mediaRes.routingTier === 'escalated_to_vision' || mediaRes.routingTier === 'vision_direct') {
             routingTier = mediaRes.routingTier;
             if (mediaRes.escalationReason) escalationReason = mediaRes.escalationReason;
+          }
+          if (mediaRes.degradedFromLanguage) {
+            degradedFromLanguage = mediaRes.degradedFromLanguage;
+          }
+          if (mediaRes.warning) {
+            warnings.add(mediaRes.warning);
           }
 
           if (idx === 0) {
@@ -1008,10 +1222,11 @@ export async function runOcrEngine(
       const processingStatus: 'completed' | 'partial' | 'failed' =
         combinedText.length === 0 ? 'failed' : meanConfidence < 45 ? 'partial' : 'completed';
 
+      const warningNote = warnings.size > 0 ? Array.from(warnings).join(' ') : null;
       return {
         engine: engineLabel,
         engineTier: usedVision ? 'vision' : 'local',
-        languageUsed: detectedLang,
+        languageUsed: degradedFromLanguage ? 'eng' : detectedLang,
         rawText: combinedText,
         meanConfidence,
         wordCount: totalWords,
@@ -1024,10 +1239,20 @@ export async function runOcrEngine(
         processingTimeMs: Math.max(1, Date.now() - startedAt),
         errorInfo:
           combinedText.length === 0
-            ? 'DOCX document contained no readable typed text or legible embedded images.'
+            ? encodeOcrFailureInfo(
+                'no_text',
+                warningNote
+                  ? `${warningNote} DOCX document contained no readable typed text or legible embedded images.`
+                  : 'DOCX document contained no readable typed text or legible embedded images.',
+              )
             : meanConfidence < 45
-              ? 'Low OCR confidence on embedded unclear image(s) inside DOCX. Routed for human verification.'
-              : null,
+              ? [warningNote, 'Low OCR confidence on embedded unclear image(s) inside DOCX. Routed for human verification.']
+                  .filter(Boolean)
+                  .join(' ')
+              : warningNote,
+        failureReason: combinedText.length === 0 ? 'no_text' : null,
+        warning: warningNote,
+        degradedFromLanguage,
         generatedProcessedFilename: firstProcessedFilename,
         generatedProcessedBuffer: firstProcessedBuffer,
         generatedPreprocessingMeta: firstMeta,
@@ -1036,6 +1261,11 @@ export async function runOcrEngine(
         escalationReason,
       };
     } catch (error) {
+      const failureReason =
+        error instanceof TessdataUnavailableError
+          ? 'language_data_unavailable'
+          : classifyOcrFailureReason(error, 'engine_error');
+      const detail = error instanceof Error ? error.message : 'Failed to process DOCX document.';
       return {
         engine: 'mammoth-docx+tesseract.js-wasm',
         engineTier: 'local',
@@ -1047,7 +1277,8 @@ export async function runOcrEngine(
         wordConfidences: [],
         processingStatus: 'failed',
         processingTimeMs: Math.max(1, Date.now() - startedAt),
-        errorInfo: error instanceof Error ? error.message : 'Failed to process DOCX document.',
+        errorInfo: encodeOcrFailureInfo(failureReason, detail),
+        failureReason,
       };
     } finally {
       await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
@@ -1070,10 +1301,31 @@ export async function runOcrEngine(
       qualityAssessment: options.qualityAssessment ?? 'clear',
       ocrMode: effectiveOcrMode,
       escalationThreshold,
+      tessdataDownloader: options.tessdataDownloader,
     });
 
     const processingStatus: 'completed' | 'partial' | 'failed' =
       res.rawText.length === 0 ? 'failed' : res.confidence < 45 ? 'partial' : 'completed';
+
+    const warningNote = res.warning ?? null;
+    const errorInfo =
+      res.rawText.length === 0
+        ? encodeOcrFailureInfo(
+            'no_text',
+            warningNote
+              ? `${warningNote} OCR could not recognize legible printed text even after adaptive restoration.`
+              : 'OCR could not recognize legible printed text even after adaptive restoration. Handwritten or severely degraded scans require manual officer entry.',
+          )
+        : processingStatus === 'completed'
+          ? warningNote
+          : [
+              warningNote,
+              res.notes && res.notes !== warningNote
+                ? res.notes
+                : 'Low OCR confidence on unclear image (blurry, faded, or handwritten). Record flagged for human verification.',
+            ]
+              .filter(Boolean)
+              .join(' ');
 
     return {
       engine: res.engineLabel,
@@ -1086,13 +1338,10 @@ export async function runOcrEngine(
       wordConfidences: res.wordConfidences,
       processingStatus,
       processingTimeMs: Math.max(1, Date.now() - startedAt),
-      errorInfo:
-        res.rawText.length === 0
-          ? 'OCR could not recognize legible printed text even after adaptive restoration. Handwritten or severely degraded scans require manual officer entry.'
-          : processingStatus === 'completed'
-            ? null
-            : res.notes ||
-              'Low OCR confidence on unclear image (blurry, faded, or handwritten). Record flagged for human verification.',
+      errorInfo,
+      failureReason: res.rawText.length === 0 ? 'no_text' : null,
+      warning: warningNote,
+      degradedFromLanguage: res.degradedFromLanguage ?? null,
       generatedProcessedBuffer: res.promotedBuffer ?? null,
       aiExtractedFields: res.aiExtractedFields,
       documentCategory: res.documentCategory,
@@ -1100,6 +1349,12 @@ export async function runOcrEngine(
       escalationReason: res.escalationReason,
     };
   } catch (error) {
+    const failureReason =
+      error instanceof TessdataUnavailableError
+        ? 'language_data_unavailable'
+        : classifyOcrFailureReason(error, 'engine_error');
+    const detail =
+      error instanceof Error ? error.message : 'OCR engine failed to process image.';
     return {
       engine: 'tesseract.js-wasm',
       engineTier: 'local',
@@ -1111,10 +1366,8 @@ export async function runOcrEngine(
       wordConfidences: [],
       processingStatus: 'failed',
       processingTimeMs: Math.max(1, Date.now() - startedAt),
-      errorInfo:
-        error instanceof Error
-          ? `OCR engine error: ${error.message}`
-          : 'OCR engine failed to process image.',
+      errorInfo: encodeOcrFailureInfo(failureReason, detail),
+      failureReason,
     };
   }
 }

@@ -1,6 +1,12 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
+export {
+  createExplicitDbError,
+  formatDbConnectionError,
+  formatDbErrorMessage,
+  isDbConnectionError,
+} from './connectionError.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
@@ -16,7 +22,7 @@ const TRANSIENT_DISCONNECT_CODES = new Set([
 ]);
 
 const TRANSIENT_DISCONNECT_PATTERN =
-  /connection terminated unexpectedly|server closed the connection unexpectedly/i;
+  /connection terminated unexpectedly|server closed the connection unexpectedly|connect ENOENT.*\.s\.PGSQL/i;
 
 export function isTransientIdleDisconnect(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;

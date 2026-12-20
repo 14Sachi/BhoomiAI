@@ -1,15 +1,17 @@
 import {
   DEFAULT_VALIDATION_SETTINGS,
   REQUIRED_LAND_FIELDS,
+  SALE_DEED_REQUIRED_FIELDS,
   type ConfidenceTier,
+  type DocumentKindHint,
   type ExtractedFieldDTO,
   type LandFieldName,
   type SystemValidationSettings,
   type ValidationStatus,
   type VerificationStatus,
 } from '../types/bhoomi.ts';
+import { computeExtractionMetrics } from './confidenceDisplay.ts';
 
-const REQUIRED_FIELDS: LandFieldName[] = REQUIRED_LAND_FIELDS;
 const CORE_SECONDARY_FIELDS: LandFieldName[] = [
   'khasraNumber',
   'khataNumber',
@@ -21,6 +23,9 @@ const MISSING_REQUIRED_PENALTY_PER_FIELD = 15;
 
 export interface ConfidenceRoutingDecision {
   overallConfidence: number;
+  ocrConfidence: number;
+  extractionConfidence: number;
+  extractedFieldCount: number;
   confidenceTier: ConfidenceTier;
   verificationStatus: VerificationStatus;
   missingRequiredFields: LandFieldName[];
@@ -47,30 +52,32 @@ export function assessConfidenceAndRoute(
   validationStatus: ValidationStatus,
   hasDuplicateRisk: boolean,
   settings: SystemValidationSettings = DEFAULT_VALIDATION_SETTINGS,
+  options?: { forceLowTier?: boolean; documentKind?: DocumentKindHint },
 ): ConfidenceRoutingDecision {
-  const byName = new Map(extractedFields.map((f) => [f.fieldName, f]));
+  const coreFields = extractedFields.filter((f) => f.fieldName !== 'buyerName');
+  const byName = new Map(coreFields.map((f) => [f.fieldName, f]));
+  const requiredFields: LandFieldName[] =
+    options?.documentKind === 'sale_deed' ? SALE_DEED_REQUIRED_FIELDS : REQUIRED_LAND_FIELDS;
 
-  const presentFields = extractedFields.filter((f) => isFieldPresent(f));
-  const presentAvg =
-    presentFields.length > 0
-      ? presentFields.reduce((acc, f) => acc + f.confidence, 0) / presentFields.length
-      : 0;
+  const { extractedFieldCount, extractionConfidence } = computeExtractionMetrics(coreFields);
+  const presentAvg = extractionConfidence;
 
-  const missingRequiredFields = REQUIRED_FIELDS.filter((name) => !isFieldPresent(byName.get(name)));
-  const requiredPresentCount = REQUIRED_FIELDS.length - missingRequiredFields.length;
+  const missingRequiredFields = requiredFields.filter((name) => !isFieldPresent(byName.get(name)));
+  const requiredPresentCount = requiredFields.length - missingRequiredFields.length;
 
   const secondaryPresentCount = CORE_SECONDARY_FIELDS.filter((name) =>
     isFieldPresent(byName.get(name)),
   ).length;
 
-  const safeOcr = Math.max(
-    0,
-    Math.min(100, Number.isFinite(ocrMeanConfidence) ? ocrMeanConfidence : 0),
+  const safeOcr = Number(
+    Math.max(0, Math.min(100, Number.isFinite(ocrMeanConfidence) ? ocrMeanConfidence : 0)).toFixed(
+      1,
+    ),
   );
 
   // Measure extraction confidence across OCR legibility + extracted fields found,
   // damping sparse scans and explicitly penalizing every missing required field.
-  const totalMeaningfulFields = presentFields.length;
+  const totalMeaningfulFields = extractedFieldCount;
   const coverageFactor =
     totalMeaningfulFields >= 4 || (requiredPresentCount >= 3 && secondaryPresentCount >= 1)
       ? 1.0
@@ -93,8 +100,8 @@ export function assessConfidenceAndRoute(
     confidenceTier = 'medium';
   }
 
-  // Honest tier caps: validation failure caps at 'low'; any missing required field caps at 'medium'.
-  if (validationStatus === 'failed') {
+  // Honest tier caps: validation failure or degraded OCR language caps at 'low'; any missing required field caps at 'medium'.
+  if (validationStatus === 'failed' || options?.forceLowTier) {
     confidenceTier = 'low';
   } else if (missingRequiredFields.length > 0 && confidenceTier === 'high') {
     confidenceTier = 'medium';
@@ -110,6 +117,9 @@ export function assessConfidenceAndRoute(
   ) {
     return {
       overallConfidence,
+      ocrConfidence: safeOcr,
+      extractionConfidence,
+      extractedFieldCount,
       confidenceTier,
       verificationStatus: 'auto_processed',
       missingRequiredFields,
@@ -135,12 +145,18 @@ export function assessConfidenceAndRoute(
   if (hasDuplicateRisk) {
     reasons.push('potential duplicate record detected');
   }
+  if (options?.forceLowTier) {
+    reasons.push('OCR degraded due to unavailable language data (confidence tier capped at low)');
+  }
   if (!settings.enableAutoProcessing) {
     reasons.push('automatic processing is disabled in system settings');
   }
 
   return {
     overallConfidence,
+    ocrConfidence: safeOcr,
+    extractionConfidence,
+    extractedFieldCount,
     confidenceTier,
     verificationStatus: 'pending_verification',
     missingRequiredFields,

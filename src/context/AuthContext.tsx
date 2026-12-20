@@ -7,8 +7,10 @@ interface AuthContextValue {
   loading: boolean;
   authStatus: { hasUsers: boolean; hasAdmin: boolean; envAdminPasscodeConfigured?: boolean } | null;
   pendingApprovalMessage: string | null;
+  sessionEndedMessage: string | null;
   clearPendingApproval: () => void;
-  refreshAuthStatus: () => Promise<void>;
+  clearSessionEnded: () => void;
+  refreshAuthStatus: () => Promise<{ hasUsers: boolean; hasAdmin: boolean; envAdminPasscodeConfigured?: boolean } | null>;
   loginWithPassword: (email: string, password: string) => Promise<void>;
   bootstrapAdmin: (payload: {
     email: string;
@@ -27,6 +29,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [pendingApprovalMessage, setPendingApprovalMessage] = useState<string | null>(null);
+  const [sessionEndedMessage, setSessionEndedMessage] = useState<string | null>(null);
   const firebaseInitializedRef = useRef(false);
   const [authStatus, setAuthStatus] = useState<{
     hasUsers: boolean;
@@ -38,12 +41,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setPendingApprovalMessage(null);
   }, []);
 
+  const clearSessionEnded = useCallback(() => {
+    setSessionEndedMessage(null);
+  }, []);
+
   const refreshAuthStatus = useCallback(async () => {
     try {
       const status = await bhoomiApi.getAuthStatus();
       setAuthStatus(status);
+      return status;
     } catch {
-      setAuthStatus({ hasUsers: false, hasAdmin: false, envAdminPasscodeConfigured: false });
+      setAuthStatus(null);
+      return null;
     }
   }, []);
 
@@ -51,16 +60,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
 
     async function restoreSession() {
-      await refreshAuthStatus();
+      const status = await refreshAuthStatus();
       try {
         const res = await bhoomiApi.getMe();
         if (!cancelled) {
           setPendingApprovalMessage(null);
+          setSessionEndedMessage(null);
           setUser(res.user);
         }
-      } catch {
+      } catch (err) {
         if (!cancelled) {
           setUser(null);
+          if (err instanceof ApiError && err.status === 401 && status?.hasAdmin !== false) {
+            setSessionEndedMessage('Your session has ended. Please sign in again.');
+          }
         }
       } finally {
         if (!cancelled) {
@@ -77,6 +90,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loginWithPassword = async (email: string, password: string) => {
     setPendingApprovalMessage(null);
+    setSessionEndedMessage(null);
     const res = await bhoomiApi.login({ email, password });
     setUser(res.user);
   };
@@ -89,6 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     adminPasscode?: string;
   }) => {
     setPendingApprovalMessage(null);
+    setSessionEndedMessage(null);
     const res = await bhoomiApi.bootstrapAdmin(payload);
     setUser(res.user);
     await refreshAuthStatus();
@@ -96,6 +111,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const loginWithGoogle = async () => {
     setPendingApprovalMessage(null);
+    setSessionEndedMessage(null);
     firebaseInitializedRef.current = true;
     const { signInWithGooglePopup, signOutFirebase } = await import('../lib/firebase.ts');
     const credential = await signInWithGooglePopup();
@@ -133,6 +149,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
     setPendingApprovalMessage(null);
+    setSessionEndedMessage(null);
     setUser(null);
   };
 
@@ -143,7 +160,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loading,
         authStatus,
         pendingApprovalMessage,
+        sessionEndedMessage,
         clearPendingApproval,
+        clearSessionEnded,
         refreshAuthStatus,
         loginWithPassword,
         bootstrapAdmin,

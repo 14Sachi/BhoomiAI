@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import type { NextFunction, Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
@@ -35,15 +37,39 @@ const scryptAsync = promisify(crypto.scrypt) as (
   keylen: number,
 ) => Promise<Buffer>;
 
+export const DEFAULT_DEV_SESSION_SECRET_FILE = path.resolve(
+  process.cwd(),
+  '.data',
+  'dev-session-secret',
+);
+
 let devFallbackSessionKey: string | null = null;
+let devFallbackSessionFile: string | null = null;
+let devSecretWarningLogged = false;
+
+export interface ResolveSessionSecretOptions {
+  secretFilePath?: string;
+  warn?: (message: string) => void;
+}
+
+/**
+ * Clears the in-memory cached development session secret so tests can simulate a process restart.
+ */
+export function resetDevSessionSecretCache(): void {
+  devFallbackSessionKey = null;
+  devFallbackSessionFile = null;
+  devSecretWarningLogged = false;
+}
 
 /**
  * Resolves the HMAC session signing key.
  * In production, refuses to start unless SESSION_SECRET is configured with >= 32 characters.
- * In non-production, falls back to an ephemeral in-memory random 32-byte hex secret.
+ * In non-production, persists a generated 32-byte hex secret to .data/dev-session-secret (mode 0600)
+ * so development restarts keep active sessions valid, and logs one warning.
  */
 export function resolveSessionSecret(
   env: Record<string, string | undefined> = process.env,
+  options: ResolveSessionSecretOptions = {},
 ): string {
   const configured = env['SESSION_SECRET'];
   const isProd = (env['NODE_ENV'] || '').trim().toLowerCase() === 'production';
@@ -58,10 +84,52 @@ export function resolveSessionSecret(
     );
   }
 
-  if (!devFallbackSessionKey) {
-    devFallbackSessionKey = crypto.randomBytes(32).toString('hex');
+  const secretFilePath = path.resolve(options.secretFilePath ?? DEFAULT_DEV_SESSION_SECRET_FILE);
+  const warn = options.warn ?? ((message: string) => console.warn(message));
+
+  if (devFallbackSessionKey && devFallbackSessionFile === secretFilePath) {
+    return devFallbackSessionKey;
   }
-  return devFallbackSessionKey;
+
+  let secret: string | null = null;
+  try {
+    const existing = fs.readFileSync(secretFilePath, 'utf-8').trim();
+    if (existing.length >= 32) {
+      secret = existing;
+    }
+  } catch {
+    // Secret file does not exist yet or could not be read; generate a new one below.
+  }
+
+  if (!secret) {
+    secret = crypto.randomBytes(32).toString('hex');
+    try {
+      const secretDir = path.dirname(secretFilePath);
+      fs.mkdirSync(secretDir, { recursive: true, mode: 0o700 });
+      const tmpPath = `${secretFilePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, `${secret}\n`, { encoding: 'utf-8', mode: 0o600 });
+      fs.chmodSync(tmpPath, 0o600);
+      fs.renameSync(tmpPath, secretFilePath);
+      fs.chmodSync(secretFilePath, 0o600);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'unknown error';
+      warn(
+        `[BhoomiAI] Warning: Failed to persist development session secret to ${secretFilePath} (${reason}); falling back to an in-memory secret.`,
+      );
+    }
+  }
+
+  devFallbackSessionKey = secret;
+  devFallbackSessionFile = secretFilePath;
+
+  if (!devSecretWarningLogged) {
+    devSecretWarningLogged = true;
+    warn(
+      `[BhoomiAI] Warning: SESSION_SECRET is not set. Using persisted development secret at ${secretFilePath}. Set SESSION_SECRET (>= 32 chars) in .env for stable production/shared environments.`,
+    );
+  }
+
+  return secret;
 }
 
 export async function hashPassword(plainPassword: string): Promise<string> {
@@ -167,14 +235,32 @@ export function parseCookieHeader(cookieHeader: string | undefined): Record<stri
   return cookies;
 }
 
+/**
+ * Determines whether the session cookie should include the Secure attribute.
+ * Always true in production and for HTTPS requests (honoring Express `trust proxy` via req.secure/req.protocol).
+ * Only false for non-production plain HTTP requests so localhost and LAN dev origins work.
+ */
+export function shouldUseSecureSessionCookie(
+  req?: Pick<Request, 'secure' | 'protocol'>,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const isProd = (env['NODE_ENV'] || '').trim().toLowerCase() === 'production';
+  if (isProd) return true;
+  if (!req) return true;
+  if (req.secure === true) return true;
+  if (typeof req.protocol === 'string' && req.protocol.toLowerCase() === 'https') return true;
+  return false;
+}
+
 export function setSessionCookie(
   res: Response,
   user: { id: number; uid: string; role: UserRole; tokenVersion: number },
+  req?: Pick<Request, 'secure' | 'protocol'>,
 ): string {
   const token = createSessionToken(user);
   res.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
-    secure: true,
+    secure: shouldUseSecureSessionCookie(req ?? res.req),
     sameSite: 'strict',
     path: '/',
     maxAge: TOKEN_TTL_MS,
@@ -182,10 +268,13 @@ export function setSessionCookie(
   return token;
 }
 
-export function clearSessionCookie(res: Response): void {
+export function clearSessionCookie(
+  res: Response,
+  req?: Pick<Request, 'secure' | 'protocol'>,
+): void {
   res.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
-    secure: true,
+    secure: shouldUseSecureSessionCookie(req ?? res.req),
     sameSite: 'strict',
     path: '/',
   });

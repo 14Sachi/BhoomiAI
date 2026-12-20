@@ -1,5 +1,6 @@
 import express, { type Router } from 'express';
 import { getStorageProvider, type StorageProvider } from '../storage/storageProvider.ts';
+import type { DocumentQueueLike } from './queue/index.ts';
 import { createAdminRouter } from './routes/admin.ts';
 import { createAuthRouter } from './routes/auth.ts';
 import { createDocsRouter } from './routes/docs.ts';
@@ -14,7 +15,10 @@ import {
   createCsrfOriginMiddleware,
 } from './services/httpSecurity.ts';
 
-export function createApiRouter(options?: { storage?: StorageProvider }): Router {
+export function createApiRouter(options?: {
+  storage?: StorageProvider;
+  queue?: DocumentQueueLike;
+}): Router {
   const storage = options?.storage ?? getStorageProvider();
   const router = express.Router();
 
@@ -23,7 +27,7 @@ export function createApiRouter(options?: { storage?: StorageProvider }): Router
 
   router.use(createHealthRouter());
   router.use(createAuthRouter({ storage }));
-  router.use(createDocumentsRouter({ storage }));
+  router.use(createDocumentsRouter({ storage, queue: options?.queue }));
   router.use(createRecordsRouter());
   router.use(createVerificationRouter());
   router.use(createAdminRouter());

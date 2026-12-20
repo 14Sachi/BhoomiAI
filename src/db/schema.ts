@@ -207,6 +207,39 @@ export const systemSettings = pgTable('system_settings', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const rateLimits = pgTable(
+  'rate_limits',
+  {
+    key: text('key').primaryKey(),
+    hits: integer('hits').notNull().default(1),
+    resetAt: timestamp('reset_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [index('idx_rate_limits_reset_at').on(table.resetAt)],
+);
+
+export const documentJobs = pgTable(
+  'document_jobs',
+  {
+    id: serial('id').primaryKey(),
+    documentId: integer('document_id')
+      .references(() => documents.id, { onDelete: 'cascade' })
+      .notNull()
+      .unique(),
+    actorLabel: text('actor_label').notNull(),
+    uploadedByUserId: integer('uploaded_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status').notNull().default('queued'), // 'queued' | 'processing' | 'completed' | 'failed'
+    attempts: integer('attempts').notNull().default(0),
+    maxAttempts: integer('max_attempts').notNull().default(4), // 1 initial + 3 retries
+    availableAt: timestamp('available_at', { withTimezone: true }).defaultNow().notNull(),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('idx_document_jobs_claim').on(table.status, table.availableAt)],
+);
+
 export const documentsRelations = relations(documents, ({ one }) => ({
   uploadedBy: one(users, {
     fields: [documents.uploadedByUserId],

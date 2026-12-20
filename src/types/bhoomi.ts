@@ -1,7 +1,13 @@
 export type UserRole = 'administrator' | 'officer' | 'reviewer';
 
 export type DocumentType = 'scanned_image' | 'pdf_document' | 'docx_document' | 'plain_text';
+export type DocumentKindHint = 'land_record_extract' | 'sale_deed';
 export type ProcessingStatus = 'queued' | 'processing' | 'completed' | 'failed';
+export type OcrFailureReason =
+  | 'language_data_unavailable'
+  | 'engine_error'
+  | 'preprocess_error'
+  | 'no_text';
 export type ConfidenceTier = 'high' | 'medium' | 'low';
 export type ValidationStatus = 'passed' | 'warnings' | 'failed';
 export type VerificationStatus =
@@ -69,12 +75,20 @@ export const REQUIRED_LAND_FIELDS: LandFieldName[] = [
   'village',
 ];
 
-export function isRecordIncomplete(record: {
-  ownerName?: string | null;
-  surveyNumber?: string | null;
-  area?: number | null;
-  village?: string | null;
-}): boolean {
+export const SALE_DEED_REQUIRED_FIELDS: LandFieldName[] = ['ownerName', 'village'];
+
+export function isRecordIncomplete(
+  record: {
+    ownerName?: string | null;
+    surveyNumber?: string | null;
+    area?: number | null;
+    village?: string | null;
+  },
+  documentKind: DocumentKindHint = 'land_record_extract',
+): boolean {
+  if (documentKind === 'sale_deed') {
+    return !record.ownerName?.trim() || !record.village?.trim();
+  }
   return (
     !record.ownerName?.trim() ||
     !record.surveyNumber?.trim() ||
@@ -110,6 +124,7 @@ export interface PipelineStageRecord {
   status: 'completed' | 'skipped' | 'failed' | 'pending';
   durationMs: number;
   summary: string;
+  documentKindHint?: DocumentKindHint;
 }
 
 export interface PreprocessingMetadata {
@@ -134,7 +149,7 @@ export interface PreprocessingMetadata {
 
 export interface ExtractedFieldDTO {
   id?: number;
-  fieldName: LandFieldName;
+  fieldName: LandFieldName | 'buyerName';
   extractedValue: string | null;
   correctedValue?: string | null;
   status: FieldExtractionStatus;
@@ -166,6 +181,8 @@ export interface OcrResultDTO {
   processingStatus: 'completed' | 'partial' | 'failed';
   processingTimeMs: number;
   errorInfo: string | null;
+  failureReason?: OcrFailureReason | null;
+  warning?: string | null;
 }
 
 export interface LandRecordSummary {
@@ -189,6 +206,11 @@ export interface LandRecordSummary {
   mutationNumber: string | null;
   registrationNumber: string | null;
   overallConfidence: number;
+  ocrConfidence?: number | null;
+  extractionConfidence?: number | null;
+  extractedFieldCount?: number | null;
+  documentKindHint?: DocumentKindHint;
+  buyerName?: string | null;
   confidenceTier: ConfidenceTier;
   validationStatus: ValidationStatus;
   verificationStatus: VerificationStatus;
@@ -198,6 +220,10 @@ export interface LandRecordSummary {
   verifiedByName?: string | null;
   verifiedAt?: string | null;
   reviewNotes?: string | null;
+  documentProcessingStatus?: ProcessingStatus;
+  ocrStatus?: 'completed' | 'partial' | 'failed' | null;
+  ocrFailureReason?: OcrFailureReason | null;
+  ocrErrorInfo?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -233,6 +259,7 @@ export interface LandRecordDetail extends LandRecordSummary {
     mimeType: string;
     fileSizeBytes: number;
     documentType: DocumentType;
+    documentKindHint?: DocumentKindHint;
     languageHint: string;
     processingStatus: ProcessingStatus;
     currentStage: string;
@@ -244,6 +271,7 @@ export interface LandRecordDetail extends LandRecordSummary {
     createdAt: string;
   };
   ocr: OcrResultDTO | null;
+  buyerField?: ExtractedFieldDTO | null;
   extractedFields: ExtractedFieldDTO[];
   validationIssues: ValidationIssueDTO[];
   verificationHistory: VerificationHistoryEntry[];

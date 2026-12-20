@@ -8,8 +8,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext.tsx';
+import { formatConfidenceDisplay } from '../pipeline/confidenceDisplay.ts';
 import type {
   ConfidenceTier,
+  OcrFailureReason,
   UserRole,
   ValidationSeverity,
   ValidationStatus,
@@ -135,12 +137,53 @@ export function ConfidenceText({
   score,
   tier,
   isIncomplete = false,
+  ocrConfidence,
+  extractionConfidence,
+  extractedFieldCount,
+  ocrStatus,
+  processingStatus,
+  failureReason,
+  errorInfo,
 }: {
   score: number;
   tier?: ConfidenceTier | string;
   isIncomplete?: boolean;
+  ocrConfidence?: number | null;
+  extractionConfidence?: number | null;
+  extractedFieldCount?: number | null;
+  ocrStatus?: string | null;
+  processingStatus?: string | null;
+  failureReason?: OcrFailureReason | null;
+  errorInfo?: string | null;
 }) {
   const { t } = useI18n();
+  const display = formatConfidenceDisplay({
+    overallConfidence: score,
+    ocrConfidence,
+    extractionConfidence,
+    extractedFieldCount,
+    ocrStatus,
+    processingStatus,
+    failureReason,
+    errorInfo,
+  });
+
+  if (display.kind === 'ocr_failed') {
+    return (
+      <span className="font-mono tabular-nums text-xs font-semibold whitespace-nowrap text-[#B91C1C]">
+        {display.text}
+      </span>
+    );
+  }
+
+  if (display.kind === 'no_fields_extracted') {
+    return (
+      <span className="font-mono tabular-nums text-xs font-semibold whitespace-nowrap text-[#9A3412]">
+        {display.text}
+      </span>
+    );
+  }
+
   const resolvedTier =
     tier || (score >= 85 ? 'high' : score >= 65 ? 'medium' : 'low');
   const color =
@@ -155,6 +198,16 @@ export function ConfidenceText({
       : resolvedTier === 'medium'
         ? t('status.tierMedium')
         : t('status.tierLow');
+
+  if (display.kind === 'dual') {
+    return (
+      <span className={`font-mono tabular-nums text-xs font-medium whitespace-nowrap ${color}`}>
+        {display.ocrLabel} · {display.fieldsLabel}
+        {isIncomplete ? ` · ${t('status.incomplete')}` : ''}
+      </span>
+    );
+  }
+
   return (
     <span className={`font-mono tabular-nums text-xs font-medium whitespace-nowrap ${color}`}>
       {score.toFixed(1)}% · {label}
@@ -203,6 +256,89 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+const PIPELINE_STAGE_ORDER = [
+  { key: 'upload', label: 'Upload' },
+  { key: 'preprocessing', label: 'Preprocess' },
+  { key: 'ocr', label: 'OCR' },
+  { key: 'extraction', label: 'Extract' },
+  { key: 'validation', label: 'Validate' },
+  { key: 'verification_routing', label: 'Route' },
+  { key: 'storage', label: 'Store' },
+] as const;
+
+export function PipelineStageProgress({
+  status,
+  stage,
+}: {
+  status: string;
+  stage?: string | null;
+}) {
+  const { t } = useI18n();
+  const stageIdx = Math.max(
+    0,
+    PIPELINE_STAGE_ORDER.findIndex((s) => s.key === stage),
+  );
+  const currentStep = status === 'completed' ? PIPELINE_STAGE_ORDER.length : stageIdx + 1;
+  const stageLabel = PIPELINE_STAGE_ORDER[stageIdx]?.label ?? stage ?? 'Upload';
+  const percent =
+    status === 'completed'
+      ? 100
+      : Math.max(14, Math.round((currentStep / PIPELINE_STAGE_ORDER.length) * 100));
+
+  const statusLabel =
+    status === 'queued'
+      ? t('upload.statusQueued')
+      : status === 'processing'
+        ? t('upload.statusProcessing')
+        : status === 'completed'
+          ? t('upload.statusCompleted')
+          : t('upload.statusFailed');
+
+  const textColor =
+    status === 'failed'
+      ? 'text-[#B91C1C]'
+      : status === 'completed'
+        ? 'text-[#15803D]'
+        : status === 'processing'
+          ? 'text-[#0369A1]'
+          : 'text-[#9A3412]';
+
+  const barColor =
+    status === 'failed'
+      ? 'bg-[#B91C1C]'
+      : status === 'completed'
+        ? 'bg-[#15803D]'
+        : 'bg-[#14533C]';
+
+  return (
+    <div className="min-w-[140px] space-y-1">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className={`font-medium whitespace-nowrap ${textColor}`}>{statusLabel}</span>
+        <span className="font-mono tabular-nums text-[11px] text-[#4B5B6B] whitespace-nowrap">
+          {t('upload.stageProgress', {
+            current: currentStep,
+            total: PIPELINE_STAGE_ORDER.length,
+            stage: stageLabel,
+          })}
+        </span>
+      </div>
+      <div
+        role="progressbar"
+        aria-label={`Pipeline progress: ${statusLabel} (${stageLabel})`}
+        aria-valuenow={percent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        className="w-full h-1.5 bg-[#E5EAE8] rounded-full overflow-hidden"
+      >
+        <div
+          className={`h-full transition-all duration-300 ${barColor}`}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+    </div>
+  );
 }
 
 export function ConfirmDialog({

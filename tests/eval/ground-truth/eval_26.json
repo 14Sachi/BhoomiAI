@@ -1,0 +1,26 @@
+{
+  "id": "eval_26",
+  "documentFile": "docs/eval_26.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "degraded_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Degraded English scan (skew -1.4deg, blur 1.4, scale 0.7, speckles 320).",
+  "fields": {
+    "ownerName": "Degraded Holder Five",
+    "surveyNumber": "SYN-260/5",
+    "khasraNumber": null,
+    "khataNumber": "KH-2605",
+    "area": "3.00",
+    "areaUnit": "Bigha",
+    "village": "Oldarchive",
+    "tehsil": "South Block",
+    "district": "Testnagar",
+    "landType": "Barren / Wasteland",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-2605"
+  }
+}

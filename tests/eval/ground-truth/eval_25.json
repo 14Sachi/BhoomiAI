@@ -1,0 +1,26 @@
+{
+  "id": "eval_25",
+  "documentFile": "docs/eval_25.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "degraded_scan",
+  "variant": "standard",
+  "split": "holdout",
+  "notes": "Degraded English scan (skew 3.1deg, blur 0.85, scale 0.78, speckles 380).",
+  "fields": {
+    "ownerName": "Degraded Holder Four",
+    "surveyNumber": "SYN-250/2",
+    "khasraNumber": "SYN-25/9",
+    "khataNumber": "KH-2504",
+    "area": "1.35",
+    "areaUnit": "Hectare",
+    "village": "Noisygram",
+    "tehsil": "East Tehsil",
+    "district": "Samplezilla",
+    "landType": "Unirrigated Agricultural",
+    "ownershipDetails": "Leasehold Synthetic",
+    "mutationNumber": "MUT-SYN-250",
+    "registrationNumber": "REG-SYN-2504"
+  }
+}

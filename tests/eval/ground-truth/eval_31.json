@@ -1,0 +1,26 @@
+{
+  "id": "eval_31",
+  "documentFile": "docs/eval_31.png",
+  "documentType": "scanned_image",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "clean_scan",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Clean Hindi/Devanagari PNG scan rendered with Noto Sans Devanagari.",
+  "fields": {
+    "ownerName": "परीक्षण स्वामी इकतीस",
+    "surveyNumber": "310/2",
+    "khasraNumber": null,
+    "khataNumber": "3105",
+    "area": "1.25",
+    "areaUnit": "Hectare",
+    "village": "मोकमपुर",
+    "tehsil": "दक्षिण तहसील",
+    "district": "नमूनानगर",
+    "landType": "Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": "नाम-310",
+    "registrationNumber": null
+  }
+}

@@ -1,0 +1,13 @@
+SYNTHETIC EVALUATION FIXTURE — ALTERNATE LABELS
+Name of the Pattadar: Demo Pattadar Five
+Gat No.: SYN-502/1 | Sheet: A
+Plot No.: SYN-55/9 | Zone: R2
+Khewat No.: KW-SYN-5005
+Extent: 1.25 ha.
+Mauza: Altgram | Circle: East
+Taluk: West Taluk
+Dist.: Testnagar
+Land Use: Industrial
+Tenure Type: Industrial Lease (Synthetic)
+Ferfar No.: FER-SYN-505
+Deed No.: DEED-SYN-5005

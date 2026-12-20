@@ -1,0 +1,26 @@
+{
+  "id": "eval_29",
+  "documentFile": "docs/eval_29.png",
+  "documentType": "scanned_image",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "clean_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Clean Hindi/Devanagari PNG scan rendered with Noto Sans Devanagari.",
+  "fields": {
+    "ownerName": "डमी मालिक उनतीस",
+    "surveyNumber": "290/3",
+    "khasraNumber": "29/4",
+    "khataNumber": "2903",
+    "area": "180.00",
+    "areaUnit": "Sq. Meter",
+    "village": "डमीवाडी",
+    "tehsil": "पूर्व तहसील",
+    "district": "नमूनाज़िला",
+    "landType": "Residential",
+    "ownershipDetails": "पूर्ण स्वामित्व",
+    "mutationNumber": "नाम-290",
+    "registrationNumber": "निब-2903"
+  }
+}

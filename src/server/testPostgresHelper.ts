@@ -127,6 +127,18 @@ export class PGlitePoolAdapter extends EventEmitter {
     return client as unknown as PoolClient;
   }
 
+  async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.closed) {
+      throw new Error('Cannot execute on a closed PGlite pool.');
+    }
+    await this.mutex.acquire();
+    try {
+      return await fn();
+    } finally {
+      this.mutex.release();
+    }
+  }
+
   async end(): Promise<void> {
     if (this.closed) return;
     this.closed = true;

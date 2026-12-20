@@ -1,8 +1,10 @@
-import { asc, desc, eq, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   documents,
+  extractedFields,
   landRecords,
+  ocrResults,
   validationResults,
   verificationHistory,
 } from '../../db/schema.ts';
@@ -12,9 +14,11 @@ export async function listVerificationQueueRows() {
     .select({
       record: landRecords,
       doc: documents,
+      ocr: ocrResults,
     })
     .from(landRecords)
     .innerJoin(documents, eq(documents.id, landRecords.documentId))
+    .leftJoin(ocrResults, eq(ocrResults.documentId, documents.id))
     .where(
       or(
         eq(landRecords.verificationStatus, 'pending_verification'),
@@ -37,7 +41,58 @@ export async function listVerificationQueueRows() {
     .from(validationResults)
     .groupBy(validationResults.landRecordId);
 
-  return { rows, issueCountsRows };
+  const recordIds = rows.map((r) => r.record.id);
+  const extractionMetricsMap = new Map<
+    number,
+    { extractedFieldCount: number; extractionConfidence: number }
+  >();
+  const buyerNameMap = new Map<number, string | null>();
+
+  if (recordIds.length > 0) {
+    const [metricRows, buyerRows] = await Promise.all([
+      db
+        .select({
+          landRecordId: extractedFields.landRecordId,
+          extractedFieldCount: sql<number>`count(*) filter (where ${extractedFields.status} <> 'not_found' and coalesce(nullif(btrim(coalesce(${extractedFields.correctedValue}, ${extractedFields.extractedValue})), ''), '') <> '')::int`,
+          extractionConfidence: sql<number>`coalesce(avg(${extractedFields.confidence}) filter (where ${extractedFields.status} <> 'not_found' and coalesce(nullif(btrim(coalesce(${extractedFields.correctedValue}, ${extractedFields.extractedValue})), ''), '') <> ''), 0)::double precision`,
+        })
+        .from(extractedFields)
+        .where(
+          and(
+            inArray(extractedFields.landRecordId, recordIds),
+            ne(extractedFields.fieldName, 'buyerName'),
+          ),
+        )
+        .groupBy(extractedFields.landRecordId),
+      db
+        .select({
+          landRecordId: extractedFields.landRecordId,
+          extractedValue: extractedFields.extractedValue,
+          correctedValue: extractedFields.correctedValue,
+          status: extractedFields.status,
+        })
+        .from(extractedFields)
+        .where(
+          and(
+            inArray(extractedFields.landRecordId, recordIds),
+            eq(extractedFields.fieldName, 'buyerName'),
+          ),
+        ),
+    ]);
+
+    for (const m of metricRows) {
+      extractionMetricsMap.set(m.landRecordId, {
+        extractedFieldCount: m.extractedFieldCount,
+        extractionConfidence: Number(Number(m.extractionConfidence ?? 0).toFixed(1)),
+      });
+    }
+    for (const b of buyerRows) {
+      const val = b.status === 'not_found' ? null : (b.correctedValue ?? b.extractedValue ?? null);
+      buyerNameMap.set(b.landRecordId, val);
+    }
+  }
+
+  return { rows, issueCountsRows, extractionMetricsMap, buyerNameMap };
 }
 
 export async function findLandRecordForVerification(id: number) {
@@ -47,6 +102,18 @@ export async function findLandRecordForVerification(id: number) {
     .where(eq(landRecords.id, id))
     .limit(1);
   return existing ?? null;
+}
+
+export async function findDocumentMetaById(documentId: number) {
+  const [doc] = await db
+    .select({
+      pipelineStages: documents.pipelineStages,
+      preprocessingMeta: documents.preprocessingMeta,
+    })
+    .from(documents)
+    .where(eq(documents.id, documentId))
+    .limit(1);
+  return doc ?? null;
 }
 
 export async function applyVerificationDecision(params: {

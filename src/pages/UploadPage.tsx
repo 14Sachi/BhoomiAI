@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   ConfidenceText,
+  PipelineStageProgress,
   ValidationStatusText,
   VerificationStatusText,
   formatBytes,
@@ -18,7 +19,7 @@ import {
 } from '../components/StatusText.tsx';
 import { useI18n } from '../context/I18nContext.tsx';
 import { bhoomiApi } from '../services/api.ts';
-import type { OcrRoutingMode } from '../types/bhoomi.ts';
+import type { DocumentKindHint, OcrRoutingMode } from '../types/bhoomi.ts';
 
 const ALLOWED_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff', '.pdf', '.docx', '.txt'];
 const MAX_SIZE_BYTES = 15 * 1024 * 1024;
@@ -36,6 +37,7 @@ export function UploadPage() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [queued, setQueued] = useState<QueuedFile[]>([]);
   const [languageHint, setLanguageHint] = useState<'eng' | 'hin' | 'eng+hin'>('eng+hin');
+  const [documentKind, setDocumentKind] = useState<DocumentKindHint>('land_record_extract');
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -66,6 +68,117 @@ export function UploadPage() {
       active = false;
     };
   }, []);
+
+  const pollTimerRef = useRef<number | null>(null);
+  const pollDelayRef = useRef<number>(1000);
+  const hasActiveJobs = results.some(
+    (item) =>
+      item.accepted &&
+      typeof item.documentId === 'number' &&
+      (item.processingStatus === 'queued' || item.processingStatus === 'processing'),
+  );
+
+  useEffect(() => {
+    if (!hasActiveJobs) {
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      pollDelayRef.current = 1000;
+      return;
+    }
+
+    let cancelled = false;
+    const scheduleNext = (delayMs: number) => {
+      pollTimerRef.current = window.setTimeout(async () => {
+        if (cancelled) return;
+        const activeIds = results
+          .filter(
+            (item) =>
+              item.accepted &&
+              typeof item.documentId === 'number' &&
+              (item.processingStatus === 'queued' || item.processingStatus === 'processing'),
+          )
+          .map((item) => item.documentId as number);
+
+        if (activeIds.length === 0) return;
+
+        try {
+          const updates = await Promise.all(
+            activeIds.map(async (id) => {
+              try {
+                return await bhoomiApi.getDocumentStatus(id);
+              } catch {
+                return null;
+              }
+            }),
+          );
+          if (cancelled) return;
+
+          const byId = new Map(
+            updates.filter((u): u is NonNullable<typeof u> => u !== null).map((u) => [u.documentId, u]),
+          );
+
+          if (byId.size > 0) {
+            setResults((prev) =>
+              prev.map((item) => {
+                const status = typeof item.documentId === 'number' ? byId.get(item.documentId) : undefined;
+                if (!status) return item;
+                return {
+                  ...item,
+                  status: status.status,
+                  processingStatus: status.processingStatus,
+                  stage: status.stage,
+                  currentStage: status.currentStage,
+                  pipelineStages: status.pipelineStages,
+                  landRecordId: status.landRecordId,
+                  ocrStatus: status.ocrStatus,
+                  ocrEngine: status.ocrEngine,
+                  ocrConfidence: status.ocrConfidence,
+                  extractionConfidence: status.extractionConfidence,
+                  extractedFieldCount: status.extractedFieldCount,
+                  documentKindHint: status.documentKindHint,
+                  overallConfidence: status.overallConfidence,
+                  confidenceTier: status.confidenceTier,
+                  isIncomplete: status.isIncomplete,
+                  validationStatus: status.validationStatus,
+                  verificationStatus: status.verificationStatus,
+                  ocrFailureReason: status.ocrFailureReason,
+                  ocrErrorInfo: status.ocrErrorInfo,
+                  errorMessage: status.errorMessage,
+                };
+              }),
+            );
+          }
+
+          const stillActive = Array.from(byId.values()).some(
+            (u) => u.processingStatus === 'queued' || u.processingStatus === 'processing',
+          );
+          if (stillActive && !cancelled) {
+            const nextDelay = Math.min(8000, Math.round(delayMs * 1.5));
+            pollDelayRef.current = nextDelay;
+            scheduleNext(nextDelay);
+          }
+        } catch {
+          if (!cancelled) {
+            const nextDelay = Math.min(8000, Math.round(delayMs * 1.5));
+            pollDelayRef.current = nextDelay;
+            scheduleNext(nextDelay);
+          }
+        }
+      }, delayMs);
+    };
+
+    scheduleNext(pollDelayRef.current);
+
+    return () => {
+      cancelled = true;
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, [hasActiveJobs, results]);
 
   const validateClientFile = (file: File): string | null => {
     const ext = file.name.includes('.') ? `.${file.name.split('.').pop()?.toLowerCase()}` : '';
@@ -126,9 +239,15 @@ export function UploadPage() {
         validFiles.map((q) => q.file),
         languageHint,
         (pct) => setProgress(Math.max(10, Math.min(95, pct))),
+        documentKind,
       );
       setProgress(100);
+      pollDelayRef.current = 1000;
       setResults(res.results);
+      const acceptedCount = res.results.filter((r) => r.accepted).length;
+      if (acceptedCount > 0) {
+        setSampleNotice(t('upload.queuedNotice', { count: acceptedCount }));
+      }
       for (const q of queued) {
         if (q.previewUrl) URL.revokeObjectURL(q.previewUrl);
       }
@@ -251,23 +370,42 @@ export function UploadPage() {
           </div>
 
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-2 border-t border-[#E5EAE8]">
-            <div>
-              <label
-                htmlFor="ocr-language-select"
-                className="block text-xs font-medium text-[#334155] mb-1"
-              >
-                {t('upload.languageLabel')}
-              </label>
-              <select
-                id="ocr-language-select"
-                value={languageHint}
-                onChange={(e) => setLanguageHint(e.target.value as 'eng' | 'hin' | 'eng+hin')}
-                className="px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
-              >
-                <option value="eng+hin">{t('upload.langBilingual')}</option>
-                <option value="eng">{t('upload.langEnglish')}</option>
-                <option value="hin">{t('upload.langHindi')}</option>
-              </select>
+            <div className="flex flex-wrap items-end gap-4">
+              <div>
+                <label
+                  htmlFor="ocr-language-select"
+                  className="block text-xs font-medium text-[#334155] mb-1"
+                >
+                  {t('upload.languageLabel')}
+                </label>
+                <select
+                  id="ocr-language-select"
+                  value={languageHint}
+                  onChange={(e) => setLanguageHint(e.target.value as 'eng' | 'hin' | 'eng+hin')}
+                  className="px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
+                >
+                  <option value="eng+hin">{t('upload.langBilingual')}</option>
+                  <option value="eng">{t('upload.langEnglish')}</option>
+                  <option value="hin">{t('upload.langHindi')}</option>
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="document-kind-select"
+                  className="block text-xs font-medium text-[#334155] mb-1"
+                >
+                  {t('upload.documentKindLabel')}
+                </label>
+                <select
+                  id="document-kind-select"
+                  value={documentKind}
+                  onChange={(e) => setDocumentKind(e.target.value as DocumentKindHint)}
+                  className="px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
+                >
+                  <option value="land_record_extract">{t('upload.kindExtract')}</option>
+                  <option value="sale_deed">{t('upload.kindSaleDeed')}</option>
+                </select>
+              </div>
             </div>
 
             <button
@@ -438,30 +576,61 @@ export function UploadPage() {
                       {item.uploadedAt ? formatDateTime(item.uploadedAt) : '—'}
                     </td>
                     <td className="py-3 px-4 text-xs text-[#334155] whitespace-nowrap">
-                      {item.accepted
-                        ? `${item.ocrStatus} (${item.ocrEngine})`
-                        : item.error || 'Unsupported'}
+                      {item.accepted ? (
+                        item.processingStatus === 'queued' || item.processingStatus === 'processing' ? (
+                          <PipelineStageProgress
+                            status={item.processingStatus}
+                            stage={item.currentStage || item.stage}
+                          />
+                        ) : item.ocrStatus ? (
+                          <div className="space-y-1">
+                            <div>{`${item.ocrStatus} (${item.ocrEngine || 'none'})`}</div>
+                            <PipelineStageProgress
+                              status={item.processingStatus}
+                              stage={item.currentStage || item.stage}
+                            />
+                          </div>
+                        ) : (
+                          <PipelineStageProgress
+                            status={item.processingStatus}
+                            stage={item.currentStage || item.stage}
+                          />
+                        )
+                      ) : (
+                        item.error || 'Unsupported'
+                      )}
                     </td>
                     <td className="py-3 px-4">
-                      {item.accepted ? (
+                      {item.accepted &&
+                      (item.processingStatus === 'failed' ||
+                        item.ocrStatus === 'failed' ||
+                        (item.overallConfidence !== null &&
+                          item.overallConfidence !== undefined)) ? (
                         <ConfidenceText
                           score={item.overallConfidence ?? 0}
-                          tier={item.confidenceTier}
+                          tier={item.confidenceTier ?? undefined}
                           isIncomplete={Boolean(item.isIncomplete)}
+                          ocrConfidence={item.ocrConfidence}
+                          extractionConfidence={item.extractionConfidence}
+                          extractedFieldCount={item.extractedFieldCount}
+                          ocrStatus={item.ocrStatus}
+                          processingStatus={item.processingStatus}
+                          failureReason={item.ocrFailureReason}
+                          errorInfo={item.ocrErrorInfo ?? item.errorMessage}
                         />
                       ) : (
                         '—'
                       )}
                     </td>
                     <td className="py-3 px-4">
-                      {item.accepted ? (
+                      {item.accepted && item.validationStatus ? (
                         <ValidationStatusText status={item.validationStatus} />
                       ) : (
                         '—'
                       )}
                     </td>
                     <td className="py-3 px-4">
-                      {item.accepted ? (
+                      {item.accepted && item.verificationStatus ? (
                         <VerificationStatusText status={item.verificationStatus} />
                       ) : (
                         '—'

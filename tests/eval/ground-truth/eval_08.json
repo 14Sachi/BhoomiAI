@@ -1,0 +1,26 @@
+{
+  "id": "eval_08",
+  "documentFile": "docs/eval_08.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Uses = separator and split Area + Measurement Unit lines.",
+  "fields": {
+    "ownerName": "Demo Khatedar Eight",
+    "surveyNumber": "SYN-822/A",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "4.25",
+    "areaUnit": "Bigha",
+    "village": "Bighagram",
+    "tehsil": "South Block",
+    "district": "Samplezilla",
+    "landType": "Barren / Wasteland",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-8008"
+  }
+}

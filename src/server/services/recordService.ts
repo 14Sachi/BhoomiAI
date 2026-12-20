@@ -1,6 +1,10 @@
+import { computeExtractionMetrics } from '../../pipeline/confidenceDisplay.ts';
+import { resolveDocumentKindHint } from '../../pipeline/documentKind.ts';
+import { parseOcrFailureReason, stripOcrFailureTag } from '../../pipeline/ocrFailure.ts';
 import { recordAuditLog, revalidateStoredLandRecord } from '../../pipeline/orchestrator.ts';
 import { LAND_FIELD_ORDER, type LandFieldName } from '../../types/bhoomi.ts';
 import {
+  findBuyerNameByRecordId,
   findLandRecordById,
   getDashboardSnapshots,
   getLandRecordDetailGraph,
@@ -171,7 +175,8 @@ export async function listLandRecords(params: {
   page: number;
   pageSize: number;
 }) {
-  const { total, rows, issueCountsRows } = await queryLandRecordsPage(params);
+  const { total, rows, issueCountsRows, extractionMetricsMap, buyerNameMap } =
+    await queryLandRecordsPage(params);
   const issueMap = new Map(issueCountsRows.map((i) => [i.landRecordId, i]));
 
   return {
@@ -179,15 +184,20 @@ export async function listLandRecords(params: {
     pageSize: params.pageSize,
     total,
     totalPages: Math.max(1, Math.ceil(total / params.pageSize)),
-    records: rows.map(({ record, doc, verifierName }) => {
+    records: rows.map(({ record, doc, ocr, verifierName }) => {
       const ic = issueMap.get(record.id);
+      const metrics = extractionMetricsMap.get(record.id);
+      const documentKindHint = resolveDocumentKindHint(doc.pipelineStages, doc.preprocessingMeta);
+      const ocrFailureReason = parseOcrFailureReason(ocr?.errorInfo ?? doc.errorMessage, ocr?.processingStatus);
       return {
         id: record.id,
         documentId: record.documentId,
         originalFilename: doc.originalFilename,
         documentType: doc.documentType,
+        documentKindHint,
         mimeType: doc.mimeType,
         ownerName: record.ownerName,
+        buyerName: buyerNameMap.get(record.id) ?? null,
         surveyNumber: record.surveyNumber,
         khasraNumber: record.khasraNumber,
         khataNumber: record.khataNumber,
@@ -202,6 +212,9 @@ export async function listLandRecords(params: {
         mutationNumber: record.mutationNumber,
         registrationNumber: record.registrationNumber,
         overallConfidence: record.overallConfidence,
+        ocrConfidence: ocr?.meanConfidence ?? null,
+        extractionConfidence: metrics?.extractionConfidence ?? 0,
+        extractedFieldCount: metrics?.extractedFieldCount ?? 0,
         confidenceTier: record.confidenceTier,
         validationStatus: record.validationStatus,
         verificationStatus: record.verificationStatus,
@@ -210,7 +223,11 @@ export async function listLandRecords(params: {
         errorCount: ic?.errors ?? 0,
         verifiedByName: verifierName ?? null,
         verifiedAt: record.verifiedAt ? record.verifiedAt.toISOString() : null,
-        reviewNotes: record.reviewNotes,
+        reviewNotes: stripOcrFailureTag(record.reviewNotes),
+        documentProcessingStatus: doc.processingStatus,
+        ocrStatus: ocr?.processingStatus ?? null,
+        ocrFailureReason,
+        ocrErrorInfo: stripOcrFailureTag(ocr?.errorInfo ?? doc.errorMessage),
         createdAt: record.createdAt.toISOString(),
         updatedAt: record.updatedAt.toISOString(),
       };
@@ -223,6 +240,10 @@ export async function getLandRecordDetails(id: number) {
   if (!graph) return null;
 
   const { row, ocr, fieldRows, issueRows, historyRows, auditRows, verifierName } = graph;
+  const documentKindHint = resolveDocumentKindHint(
+    row.doc.pipelineStages,
+    row.doc.preprocessingMeta,
+  );
   const orderedFields = LAND_FIELD_ORDER.map((name) => {
     const match = fieldRows.find((f) => f.fieldName === name);
     return (
@@ -238,14 +259,22 @@ export async function getLandRecordDetails(id: number) {
       }
     );
   });
+  const metrics = computeExtractionMetrics(orderedFields);
+  const buyerRow = fieldRows.find((f) => f.fieldName === 'buyerName') ?? null;
+  const buyerName =
+    buyerRow && buyerRow.status !== 'not_found'
+      ? (buyerRow.correctedValue ?? buyerRow.extractedValue ?? null)
+      : null;
 
   return {
     id: row.record.id,
     documentId: row.record.documentId,
     originalFilename: row.doc.originalFilename,
     documentType: row.doc.documentType,
+    documentKindHint,
     mimeType: row.doc.mimeType,
     ownerName: row.record.ownerName,
+    buyerName,
     surveyNumber: row.record.surveyNumber,
     khasraNumber: row.record.khasraNumber,
     khataNumber: row.record.khataNumber,
@@ -260,6 +289,9 @@ export async function getLandRecordDetails(id: number) {
     mutationNumber: row.record.mutationNumber,
     registrationNumber: row.record.registrationNumber,
     overallConfidence: row.record.overallConfidence,
+    ocrConfidence: ocr?.meanConfidence ?? null,
+    extractionConfidence: metrics.extractionConfidence,
+    extractedFieldCount: metrics.extractedFieldCount,
     confidenceTier: row.record.confidenceTier,
     validationStatus: row.record.validationStatus,
     verificationStatus: row.record.verificationStatus,
@@ -268,7 +300,11 @@ export async function getLandRecordDetails(id: number) {
     errorCount: issueRows.filter((i) => i.severity === 'error').length,
     verifiedByName: verifierName,
     verifiedAt: row.record.verifiedAt ? row.record.verifiedAt.toISOString() : null,
-    reviewNotes: row.record.reviewNotes,
+    reviewNotes: stripOcrFailureTag(row.record.reviewNotes),
+    documentProcessingStatus: row.doc.processingStatus,
+    ocrStatus: ocr?.processingStatus ?? null,
+    ocrFailureReason: parseOcrFailureReason(ocr?.errorInfo ?? row.doc.errorMessage, ocr?.processingStatus),
+    ocrErrorInfo: stripOcrFailureTag(ocr?.errorInfo ?? row.doc.errorMessage),
     createdAt: row.record.createdAt.toISOString(),
     updatedAt: row.record.updatedAt.toISOString(),
     document: {
@@ -277,16 +313,29 @@ export async function getLandRecordDetails(id: number) {
       mimeType: row.doc.mimeType,
       fileSizeBytes: row.doc.fileSizeBytes,
       documentType: row.doc.documentType,
+      documentKindHint,
       languageHint: row.doc.languageHint,
       processingStatus: row.doc.processingStatus,
       currentStage: row.doc.currentStage,
       hasProcessedImage: Boolean(row.doc.processedFilename),
       preprocessingMeta: row.doc.preprocessingMeta ?? null,
       pipelineStages: row.doc.pipelineStages ?? null,
-      errorMessage: row.doc.errorMessage,
+      errorMessage: stripOcrFailureTag(row.doc.errorMessage),
       uploadedByName: row.uploaderName ?? 'System',
       createdAt: row.doc.createdAt.toISOString(),
     },
+    buyerField: buyerRow
+      ? {
+          id: buyerRow.id,
+          fieldName: 'buyerName' as const,
+          extractedValue: buyerRow.extractedValue,
+          correctedValue: buyerRow.correctedValue,
+          status: buyerRow.status,
+          confidence: buyerRow.confidence,
+          sourceSnippet: buyerRow.sourceSnippet,
+          extractionMethod: buyerRow.extractionMethod,
+        }
+      : null,
     ocr: ocr
       ? {
           id: ocr.id,
@@ -298,7 +347,8 @@ export async function getLandRecordDetails(id: number) {
           lineCount: ocr.lineCount,
           processingStatus: ocr.processingStatus,
           processingTimeMs: ocr.processingTimeMs,
-          errorInfo: ocr.errorInfo,
+          errorInfo: stripOcrFailureTag(ocr.errorInfo),
+          failureReason: parseOcrFailureReason(ocr.errorInfo, ocr.processingStatus),
         }
       : null,
     extractedFields: orderedFields.map((f) => ({
@@ -363,6 +413,15 @@ export async function applyRecordFieldCorrections(params: {
 
   const allowedFields = new Set<string>(LAND_FIELD_ORDER);
   for (const [key, rawVal] of Object.entries(params.fields)) {
+    if (key === 'buyerName') {
+      const cleanedBuyer = rawVal !== null && rawVal.trim() !== '' ? rawVal.trim() : null;
+      const beforeBuyer = await findBuyerNameByRecordId(params.id);
+      if (beforeBuyer !== cleanedBuyer) {
+        await upsertCorrectedExtractedField(params.id, 'buyerName', cleanedBuyer);
+        changes.buyerName = { before: beforeBuyer, after: cleanedBuyer };
+      }
+      continue;
+    }
     if (!allowedFields.has(key)) continue;
     const fieldName = key as LandFieldName;
     const cleaned = rawVal !== null && rawVal.trim() !== '' ? rawVal.trim() : null;

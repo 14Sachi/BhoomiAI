@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import {
+  createExplicitDbError,
+  formatDbConnectionError,
+  formatDbErrorMessage,
   formatPoolErrorDetail,
   handleIdlePoolError,
   isTransientIdleDisconnect,
 } from '../db/index.ts';
+import { runDatabaseMigrations } from '../db/migrate.ts';
 
 test('isTransientIdleDisconnect detects expected idle socket/shutdown errors', () => {
   assert.equal(
@@ -75,4 +80,74 @@ test('handleIdlePoolError logs sanitized single-line error for non-transient poo
   const line = String(errors[0]?.[0]);
   assert.match(line, /53300: too many clients already/);
   assert.doesNotMatch(line, /_events/);
+});
+
+test('formatDbConnectionError unwraps DrizzleQueryError and AggregateError without leaking secrets', () => {
+  const connRefused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), {
+    code: 'ECONNREFUSED',
+  });
+  const agg = new AggregateError([connRefused], '');
+  const drizzleErr = new DrizzleQueryError('insert into users values ($1)', ['secret-pw'], agg);
+
+  const missingEnvMsg = formatDbConnectionError(drizzleErr, {
+    SQL_PASSWORD: 'super-secret-password-value',
+  });
+  assert.ok(missingEnvMsg);
+  assert.match(missingEnvMsg, /Database connection failed/);
+  assert.match(missingEnvMsg, /ECONNREFUSED/);
+  assert.match(missingEnvMsg, /SQL_HOST, SQL_DB_NAME, SQL_USER/);
+  assert.doesNotMatch(missingEnvMsg, /Failed query/);
+  assert.doesNotMatch(missingEnvMsg, /super-secret-password-value/);
+  assert.doesNotMatch(missingEnvMsg, /secret-pw/);
+
+  const configuredMsg = formatDbConnectionError(drizzleErr, {
+    SQL_HOST: '127.0.0.1',
+    SQL_DB_NAME: 'bhoomiai',
+    SQL_USER: 'postgres',
+    SQL_PASSWORD: 'super-secret-password-value',
+  });
+  assert.ok(configuredMsg);
+  assert.match(configuredMsg, /Database connection failed/);
+  assert.match(configuredMsg, /PostgreSQL is running and reachable/);
+  assert.doesNotMatch(configuredMsg, /Missing required environment variable/);
+  assert.doesNotMatch(configuredMsg, /super-secret-password-value/);
+
+  const syntaxErr = new DrizzleQueryError(
+    'select bad syntax',
+    [],
+    Object.assign(new Error('syntax error at or near "bad"'), { code: '42601' }),
+  );
+  assert.equal(formatDbConnectionError(syntaxErr, {}), null);
+  assert.equal(formatDbErrorMessage(syntaxErr, {}), syntaxErr.message);
+
+  const explicitErr = createExplicitDbError(drizzleErr, {});
+  assert.match(explicitErr.message, /Database connection failed/);
+  assert.equal(explicitErr.cause, drizzleErr);
+});
+
+test('runDatabaseMigrations surfaces explicit connection error instead of Drizzle Failed query', async () => {
+  const fakePool = {
+    end: async () => {},
+  } as unknown as import('pg').Pool;
+
+  await assert.rejects(
+    () =>
+      runDatabaseMigrations({
+        pool: fakePool,
+        env: {},
+        migrateFn: (async () => {
+          const root = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), {
+            code: 'ECONNREFUSED',
+          });
+          throw new DrizzleQueryError('CREATE SCHEMA IF NOT EXISTS "drizzle"', [], root);
+        }) as typeof import('drizzle-orm/node-postgres/migrator').migrate,
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /Database connection failed/);
+      assert.match(err.message, /ECONNREFUSED/);
+      assert.doesNotMatch(err.message, /Failed query/);
+      return true;
+    },
+  );
 });

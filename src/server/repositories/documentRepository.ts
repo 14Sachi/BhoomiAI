@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
-import { documents, landRecords, ocrResults, users } from '../../db/schema.ts';
+import { documents, extractedFields, landRecords, ocrResults, users } from '../../db/schema.ts';
 
 export async function getDocumentById(docId: number) {
   const [doc] = await db.select().from(documents).where(eq(documents.id, docId)).limit(1);
@@ -23,6 +23,34 @@ export async function getLandRecordById(recordId: number) {
     .where(eq(landRecords.id, recordId))
     .limit(1);
   return recordRow ?? null;
+}
+
+export async function getExtractionMetricsForRecordIds(recordIds: number[]) {
+  const map = new Map<number, { extractedFieldCount: number; extractionConfidence: number }>();
+  if (recordIds.length === 0) return map;
+
+  const rows = await db
+    .select({
+      landRecordId: extractedFields.landRecordId,
+      extractedFieldCount: sql<number>`count(*) filter (where ${extractedFields.status} <> 'not_found' and coalesce(nullif(btrim(coalesce(${extractedFields.correctedValue}, ${extractedFields.extractedValue})), ''), '') <> '')::int`,
+      extractionConfidence: sql<number>`coalesce(avg(${extractedFields.confidence}) filter (where ${extractedFields.status} <> 'not_found' and coalesce(nullif(btrim(coalesce(${extractedFields.correctedValue}, ${extractedFields.extractedValue})), ''), '') <> ''), 0)::double precision`,
+    })
+    .from(extractedFields)
+    .where(
+      and(
+        inArray(extractedFields.landRecordId, recordIds),
+        ne(extractedFields.fieldName, 'buyerName'),
+      ),
+    )
+    .groupBy(extractedFields.landRecordId);
+
+  for (const r of rows) {
+    map.set(r.landRecordId, {
+      extractedFieldCount: r.extractedFieldCount,
+      extractionConfidence: Number(Number(r.extractionConfidence ?? 0).toFixed(1)),
+    });
+  }
+  return map;
 }
 
 export async function listDocumentHistory(limit: number = 100) {
@@ -106,5 +134,10 @@ export async function queryDocumentHistoryPage(params: {
     .limit(params.pageSize)
     .offset((params.page - 1) * params.pageSize);
 
-  return { total, rows };
+  const recordIds = rows
+    .map((r) => r.record?.id)
+    .filter((id): id is number => typeof id === 'number');
+  const extractionMetricsMap = await getExtractionMetricsForRecordIds(recordIds);
+
+  return { total, rows, extractionMetricsMap };
 }

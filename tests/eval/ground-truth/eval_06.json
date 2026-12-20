@@ -1,0 +1,26 @@
+{
+  "id": "eval_06",
+  "documentFile": "docs/eval_06.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Tests placeholder rejection (N/A, Unknown, ---) and honest null abstention on missing fields.",
+  "fields": {
+    "ownerName": "Legacy Holder Six",
+    "surveyNumber": "SYN-610/C",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "0.90",
+    "areaUnit": "Acre",
+    "village": "Oldsamplepur",
+    "tehsil": null,
+    "district": "Demodist",
+    "landType": "Forest Land",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": null
+  }
+}

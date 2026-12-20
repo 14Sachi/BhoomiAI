@@ -1,0 +1,26 @@
+{
+  "id": "eval_07",
+  "documentFile": "docs/eval_07.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Deliberately hard prose-style certificate without key:value colons to measure real recall gaps.",
+  "fields": {
+    "ownerName": "Demo Citizen Seven",
+    "surveyNumber": "SYN-714/2",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "3.10",
+    "areaUnit": "Hectare",
+    "village": "Prosepur",
+    "tehsil": "Demo Tehsil",
+    "district": "Mockpur",
+    "landType": "Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": null
+  }
+}

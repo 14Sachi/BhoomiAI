@@ -1,0 +1,26 @@
+{
+  "id": "eval_12",
+  "documentFile": "docs/eval_12.txt",
+  "documentType": "plain_text",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Hindi extract with गाटा संख्या, खतौनी संख्या, बीघा, and प्रखंड.",
+  "fields": {
+    "ownerName": "डेमो काश्तकार बारह",
+    "surveyNumber": "440/1",
+    "khasraNumber": "77/1",
+    "khataNumber": "1220",
+    "area": "3.75",
+    "areaUnit": "Bigha",
+    "village": "सैंपलखेड़ा",
+    "tehsil": "उत्तर प्रखंड",
+    "district": "परीक्षणनगर",
+    "landType": "Agricultural",
+    "ownershipDetails": "स्थायी पट्टा (कृत्रिम)",
+    "mutationNumber": "नाम-SYN-12",
+    "registrationNumber": "निब-SYN-012"
+  }
+}

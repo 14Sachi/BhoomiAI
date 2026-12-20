@@ -174,8 +174,11 @@ function normalizeLandType(raw: string): string {
 
 export interface ExtractionSummary {
   fields: ExtractedFieldDTO[];
+  buyerName: string | null;
+  buyerField: ExtractedFieldDTO | null;
   structured: {
     ownerName: string | null;
+    buyerName: string | null;
     surveyNumber: string | null;
     khasraNumber: string | null;
     khataNumber: string | null;
@@ -189,6 +192,255 @@ export interface ExtractionSummary {
     ownershipDetails: string | null;
     mutationNumber: string | null;
     registrationNumber: string | null;
+  };
+}
+
+const ENGLISH_DEED_SIGNAL_RE =
+  /\b(?:absolute\s+sale\s+deed|sale\s+deed|conveyance\s+deed|hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?(?:seller|vendor|buyer|purchaser|vendee|executant|claimant|transferor|transferee)|in\s+favou?r\s+of|seller|vendor|purchaser|buyer)\b/i;
+
+const HONORIFIC_PARTY_RE =
+  /((?:Smt\.?|Sri\.?|Shri\.?|Mr\.?|Mrs\.?|Ms\.?|M\/s\.?)\s+[A-Z][A-Za-z.' ]{1,65}?(?:\s+(?:S\/[Oo]|D\/[Oo]|W\/[Oo]|C\/[Oo]|son\s+of|daughter\s+of|wife\s+of)\s+[A-Za-z.' ]{2,65}?){0,3})(?=\s*(?:,|;|\.|aged\b|age\b|adult\b|R\/[Oo]\b|residing\b|resident\b|hereinafter\b|in\s+favou?r\b|occupation\b|pan\b|aadhaar\b|hereby\b|and\b\s+(?:Smt|Sri|Shri|Mr|Mrs|Ms|M\/s)\b|$))/gi;
+
+const PARTY_RELATION_RE = /\b(?:S\/[Oo]|D\/[Oo]|W\/[Oo]|C\/[Oo]|son\s+of|daughter\s+of|wife\s+of)\b/i;
+
+const STOP_ADDR_VALUE_RE =
+  /\s*(?:,|;|\b(?:taluka|taluk|tal\.?|tehsil|tahsil|mandal|block|district|dist\.?|hobli|post|p\.?o\.?|p\.?s\.?|pin(?:\s*code)?|state|hereinafter|called|referred|aged|age|adult|in\s+favou?r|karnataka|maharashtra|rajasthan|madhya\s+pradesh|uttar\s+pradesh|tamil\s+nadu|telangana|andhra\s+pradesh|gujarat|kerala|bihar|west\s+bengal|punjab|haryana|odisha|india)\b|\d{6}|$)/i;
+
+const BAD_LOCATION_TOKENS =
+  /^(?:the|and|of|at|in|to|for|called|seller|vendor|buyer|purchaser|schedule|property|road|street|house|flat|plot|door|no|number|residing|resident|aged|years|hereinafter|above|said|aforesaid|situated|lying|being|measuring|bounded|east|west|north|south)$/i;
+
+function cleanPartyName(raw: string): string {
+  return raw
+    .replace(/\s+/g, ' ')
+    .replace(/[,;:\-]+$/, '')
+    .trim();
+}
+
+function findEnglishPartyCandidate(
+  segment: string,
+  requireRelationIfNoRole: boolean,
+): { value: string; snippet: string } | null {
+  const normalized = segment.replace(/\s+/g, ' ').trim();
+  if (!normalized) return null;
+
+  HONORIFIC_PARTY_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = HONORIFIC_PARTY_RE.exec(normalized)) !== null) {
+    const candidate = cleanPartyName(match[1]);
+    if (candidate.length < 4) continue;
+    // Strip trailing single word like "Late" if regex stopped early
+    if (requireRelationIfNoRole && !PARTY_RELATION_RE.test(candidate) && !/^M\/s\.?\s+/i.test(candidate)) {
+      continue;
+    }
+    return {
+      value: candidate,
+      snippet: normalized.slice(Math.max(0, match.index - 12), Math.min(normalized.length, match.index + candidate.length + 32)).trim().slice(0, 180),
+    };
+  }
+  return null;
+}
+
+function extractEnglishDeedParties(rawText: string): {
+  seller: { value: string; snippet: string } | null;
+  buyer: { value: string; snippet: string } | null;
+  deedType: string | null;
+} {
+  const collapsed = rawText.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ');
+  if (!ENGLISH_DEED_SIGNAL_RE.test(collapsed)) {
+    return { seller: null, buyer: null, deedType: null };
+  }
+
+  const deedTypeMatch = collapsed.match(/\b(absolute\s+sale\s+deed|sale\s+deed|deed\s+of\s+absolute\s+sale|conveyance\s+deed)\b/i);
+  const deedType = deedTypeMatch ? deedTypeMatch[1].replace(/\s+/g, ' ').trim() : null;
+
+  const flat = collapsed.replace(/\n+/g, ' ');
+  const favourSplit = flat.split(/\bin\s+favou?r\s+of\b/i);
+
+  let seller: { value: string; snippet: string } | null = null;
+  let buyer: { value: string; snippet: string } | null = null;
+
+  if (favourSplit.length >= 2) {
+    const beforeFavour = favourSplit[0];
+    const afterFavour = favourSplit.slice(1).join(' in favour of ');
+
+    // Prefer a clause explicitly labelled SELLER/VENDOR before "in favour of"
+    const sellerClauseMatch = beforeFavour.match(
+      /([^.;]{0,240}?hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?(?:seller|vendor|executant|transferor|first\s+party))/i,
+    );
+    if (sellerClauseMatch) {
+      seller = findEnglishPartyCandidate(sellerClauseMatch[1], false);
+    }
+    if (!seller) {
+      seller = findEnglishPartyCandidate(beforeFavour, true);
+    }
+
+    // Prefer a party right after "in favour of"
+    const buyerAnchor = afterFavour.slice(0, 320);
+    buyer = findEnglishPartyCandidate(buyerAnchor, true) ?? findEnglishPartyCandidate(buyerAnchor, false);
+  }
+
+  // Fallback role-anchored patterns when "in favour of" is missing or reordered
+  if (!seller) {
+    const sellerRoleMatch = flat.match(
+      /((?:Smt\.?|Sri\.?|Shri\.?|Mr\.?|Mrs\.?|Ms\.?|M\/s\.?)[^.;]{3,220}?)hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?(?:seller|vendor|executant|transferor|first\s+party)/i,
+    );
+    if (sellerRoleMatch) {
+      seller = findEnglishPartyCandidate(sellerRoleMatch[1], false);
+    }
+  }
+  if (!buyer) {
+    const buyerRoleMatch = flat.match(
+      /((?:Smt\.?|Sri\.?|Shri\.?|Mr\.?|Mrs\.?|Ms\.?|M\/s\.?)[^.;]{3,220}?)hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?(?:buyer|purchaser|vendee|claimant|transferee|second\s+party)/i,
+    );
+    if (buyerRoleMatch) {
+      buyer = findEnglishPartyCandidate(buyerRoleMatch[1], false);
+    }
+  }
+
+  // Also check explicit "Seller:" / "Vendor:" / "Buyer:" / "Purchaser:" labels without requiring S/o
+  if (!seller) {
+    const labelSeller = collapsed.match(/\b(?:seller|vendor)\s*[:\-–—]\s*([^\n,;]{3,120})/i);
+    if (labelSeller && labelSeller[1] && !PLACEHOLDER_MISSING.test(labelSeller[1].trim())) {
+      const cleaned = cleanPartyName(labelSeller[1]);
+      if (cleaned.length >= 3) {
+        seller = { value: cleaned, snippet: labelSeller[0].trim().slice(0, 180) };
+      }
+    }
+  }
+  if (!buyer) {
+    const labelBuyer = collapsed.match(/\b(?:buyer|purchaser|vendee)\s*[:\-–—]\s*([^\n,;]{3,120})/i);
+    if (labelBuyer && labelBuyer[1] && !PLACEHOLDER_MISSING.test(labelBuyer[1].trim())) {
+      const cleaned = cleanPartyName(labelBuyer[1]);
+      if (cleaned.length >= 3) {
+        buyer = { value: cleaned, snippet: labelBuyer[0].trim().slice(0, 180) };
+      }
+    }
+  }
+
+  // Avoid assigning identical party to both seller and buyer
+  if (seller && buyer && seller.value.toLowerCase() === buyer.value.toLowerCase()) {
+    buyer = null;
+  }
+
+  return { seller, buyer, deedType };
+}
+
+function cleanLocationCandidate(raw: string): string | null {
+  let val = raw.replace(/\s+/g, ' ').trim();
+  const stopMatch = val.match(STOP_ADDR_VALUE_RE);
+  if (stopMatch && stopMatch.index !== undefined) {
+    val = val.slice(0, stopMatch.index).trim();
+  }
+  val = val.replace(/^[.:\-–—\s]+|[.:\-–—,\s]+$/g, '').trim();
+  if (val.length < 2 || val.length > 45) return null;
+  if (/^\d+$/.test(val)) return null;
+  if (PLACEHOLDER_MISSING.test(val) || BAD_LOCATION_TOKENS.test(val)) return null;
+  // Require at least one letter and avoid multi-clause sentence fragments
+  if (!/[A-Za-z]/.test(val) || val.split(/\s+/).length > 4) return null;
+  return val;
+}
+
+function collectLocationCandidatesFromSegment(segment: string): {
+  village: Array<{ value: string; snippet: string }>;
+  tehsil: Array<{ value: string; snippet: string }>;
+  district: Array<{ value: string; snippet: string }>;
+} {
+  const out = {
+    village: [] as Array<{ value: string; snippet: string }>,
+    tehsil: [] as Array<{ value: string; snippet: string }>,
+    district: [] as Array<{ value: string; snippet: string }>,
+  };
+
+  const normalized = segment.replace(/\s+/g, ' ').trim();
+  const addMatches = (
+    target: Array<{ value: string; snippet: string }>,
+    regex: RegExp,
+  ) => {
+    regex.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = regex.exec(normalized)) !== null) {
+      const cleaned = cleanLocationCandidate(m[1]);
+      if (cleaned) {
+        target.push({ value: cleaned, snippet: m[0].trim().slice(0, 180) });
+      }
+    }
+  };
+
+  addMatches(out.village, /\b(?:village|vill\.?|mauza|mouza|gram)\s+(?:of\s+)?([A-Za-z][A-Za-z .'-]{1,40})/gi);
+  addMatches(out.village, /\b([A-Za-z][A-Za-z'-]{2,30})\s+(?:village|mauza|mouza)\b/gi);
+  addMatches(out.tehsil, /\b(?:taluka|taluk|tal\.?|tehsil|tahsil|mandal|block)\s+(?:of\s+)?([A-Za-z][A-Za-z .'-]{1,40})/gi);
+  addMatches(out.tehsil, /\b([A-Za-z][A-Za-z'-]{2,30})\s+(?:taluka|taluk|tehsil|tahsil|mandal)\b/gi);
+  addMatches(out.district, /\b(?:district|dist\.?|dist)\s+(?:of\s+)?([A-Za-z][A-Za-z .'-]{1,45})/gi);
+  addMatches(out.district, /\b([A-Za-z][A-Za-z'-]{2,30}(?:\s+[A-Za-z'-]{2,20})?)\s+district\b/gi);
+
+  return out;
+}
+
+function pickUnambiguousCandidate(
+  candidates: Array<{ value: string; snippet: string }>,
+): { value: string; snippet: string } | null {
+  const unique = new Map<string, { value: string; snippet: string }>();
+  for (const c of candidates) {
+    const key = c.value.toLowerCase().replace(/\s+/g, ' ');
+    if (!unique.has(key)) {
+      unique.set(key, c);
+    }
+  }
+  return unique.size === 1 ? [...unique.values()][0] : null;
+}
+
+function extractEnglishAddressLocations(rawText: string): {
+  village: { value: string; snippet: string } | null;
+  tehsil: { value: string; snippet: string } | null;
+  district: { value: string; snippet: string } | null;
+} {
+  const normalized = rawText.replace(/\r\n/g, '\n');
+
+  // Prefer explicit property schedule section if present
+  const scheduleMatch = normalized.match(
+    /\b(?:schedule\s+of\s+(?:the\s+)?property|property\s+schedule|description\s+of\s+(?:the\s+)?property|schedule\s*[:\-–—]?)\b([\s\S]{10,1200})/i,
+  );
+  const scheduleCands = scheduleMatch
+    ? collectLocationCandidatesFromSegment(scheduleMatch[1])
+    : { village: [], tehsil: [], district: [] };
+
+  // Collect R/o, residing at, resident of address clauses across document
+  const roSegments: string[] = [];
+  const roRe =
+    /\b(?:R\/[Oo]|residing\s+at|resident\s+of)\s*[:\-–—]?\s*([^\n;]{4,220})/gi;
+  let m: RegExpExecArray | null;
+  while ((m = roRe.exec(normalized)) !== null) {
+    roSegments.push(
+      m[1].split(/\b(?:hereinafter|in\s+favou?r\s+of|aged\b|called\s+the\b)\b/i)[0],
+    );
+  }
+
+  const roCands = {
+    village: [] as Array<{ value: string; snippet: string }>,
+    tehsil: [] as Array<{ value: string; snippet: string }>,
+    district: [] as Array<{ value: string; snippet: string }>,
+  };
+  for (const seg of roSegments) {
+    const parsed = collectLocationCandidatesFromSegment(seg);
+    roCands.village.push(...parsed.village);
+    roCands.tehsil.push(...parsed.tehsil);
+    roCands.district.push(...parsed.district);
+  }
+
+  const resolveField = (
+    sched: Array<{ value: string; snippet: string }>,
+    ro: Array<{ value: string; snippet: string }>,
+  ): { value: string; snippet: string } | null => {
+    if (sched.length > 0) {
+      return pickUnambiguousCandidate(sched);
+    }
+    return pickUnambiguousCandidate(ro);
+  };
+
+  return {
+    village: resolveField(scheduleCands.village, roCands.village),
+    tehsil: resolveField(scheduleCands.tehsil, roCands.tehsil),
+    district: resolveField(scheduleCands.district, roCands.district),
   };
 }
 
@@ -208,6 +460,7 @@ export function extractLandRecordFields(
     .filter((line) => line.length > 0);
 
   const matchedMap = new Map<LandFieldName, ExtractedFieldDTO>();
+  let buyerField: ExtractedFieldDTO | null = null;
 
   // Pass 1: Line-by-line bilingual key-value extraction
   for (const rule of FIELD_RULES) {
@@ -372,7 +625,20 @@ export function extractLandRecordFields(
       const buyer = fullNormalized.match(/बहक\s+([^\n,।]{3,80}?(?:पुत्र|पुत्री|पत्नी)\s*(?:श्री)?\s*[^\n,।]{2,45}?)(?=\s+(?:उम्र|आयु|जाति|निवासी)|[,।\n])/);
       const parts = [deedMatch[1].trim()];
       if (malyati?.[1]) parts.push(`मालयती रु. ${malyati[1]}/-`);
-      if (buyer?.[1]) parts.push(`क्रेता (बहक): ${buyer[1].trim()}`);
+      if (buyer?.[1]) {
+        const cleanedBuyer = buyer[1].trim();
+        parts.push(`क्रेता (बहक): ${cleanedBuyer}`);
+        if (!buyerField) {
+          buyerField = {
+            fieldName: 'buyerName',
+            extractedValue: cleanedBuyer,
+            status: proseStatus,
+            confidence: proseConf,
+            sourceSnippet: buyer[0].trim().slice(0, 180),
+            extractionMethod: 'hindi_legal_prose_parser',
+          };
+        }
+      }
       matchedMap.set('ownershipDetails', {
         fieldName: 'ownershipDetails',
         extractedValue: parts.join('; '),
@@ -380,6 +646,73 @@ export function extractLandRecordFields(
         confidence: proseConf,
         sourceSnippet: deedMatch[0].slice(0, 180),
         extractionMethod: 'hindi_legal_prose_parser',
+      });
+    }
+  }
+
+  // Pass 2b: Narrative English legal deed prose fallback (e.g., Absolute Sale Deed)
+  const engParties = extractEnglishDeedParties(rawText);
+  if (!matchedMap.has('ownerName') && engParties.seller) {
+    matchedMap.set('ownerName', {
+      fieldName: 'ownerName',
+      extractedValue: engParties.seller.value,
+      status: proseStatus,
+      confidence: proseConf,
+      sourceSnippet: engParties.seller.snippet,
+      extractionMethod: 'english_legal_prose_parser',
+    });
+  }
+  if (!buyerField && engParties.buyer) {
+    buyerField = {
+      fieldName: 'buyerName',
+      extractedValue: engParties.buyer.value,
+      status: proseStatus,
+      confidence: proseConf,
+      sourceSnippet: engParties.buyer.snippet,
+      extractionMethod: 'english_legal_prose_parser',
+    };
+  }
+  if (!matchedMap.has('ownershipDetails') && engParties.deedType) {
+    matchedMap.set('ownershipDetails', {
+      fieldName: 'ownershipDetails',
+      extractedValue: engParties.deedType,
+      status: proseStatus,
+      confidence: proseConf,
+      sourceSnippet: engParties.deedType.slice(0, 180),
+      extractionMethod: 'english_legal_prose_parser',
+    });
+  }
+
+  if (!matchedMap.has('village') || !matchedMap.has('tehsil') || !matchedMap.has('district')) {
+    const addr = extractEnglishAddressLocations(rawText);
+    if (!matchedMap.has('village') && addr.village) {
+      matchedMap.set('village', {
+        fieldName: 'village',
+        extractedValue: addr.village.value,
+        status: proseStatus,
+        confidence: proseConf,
+        sourceSnippet: addr.village.snippet,
+        extractionMethod: 'english_address_parser',
+      });
+    }
+    if (!matchedMap.has('tehsil') && addr.tehsil) {
+      matchedMap.set('tehsil', {
+        fieldName: 'tehsil',
+        extractedValue: addr.tehsil.value,
+        status: proseStatus,
+        confidence: proseConf,
+        sourceSnippet: addr.tehsil.snippet,
+        extractionMethod: 'english_address_parser',
+      });
+    }
+    if (!matchedMap.has('district') && addr.district) {
+      matchedMap.set('district', {
+        fieldName: 'district',
+        extractedValue: addr.district.value,
+        status: proseStatus,
+        confidence: proseConf,
+        sourceSnippet: addr.district.snippet,
+        extractionMethod: 'english_address_parser',
       });
     }
   }
@@ -401,10 +734,13 @@ export function extractLandRecordFields(
     }
   }
 
-  return buildExtractionSummary(matchedMap);
+  return buildExtractionSummary(matchedMap, buyerField);
 }
 
-function buildExtractionSummary(matchedMap: Map<LandFieldName, ExtractedFieldDTO>): ExtractionSummary {
+function buildExtractionSummary(
+  matchedMap: Map<LandFieldName, ExtractedFieldDTO>,
+  buyerField: ExtractedFieldDTO | null = null,
+): ExtractionSummary {
   const fields: ExtractedFieldDTO[] = LAND_FIELD_ORDER.map((fieldName) => {
     const existing = matchedMap.get(fieldName);
     if (existing) return existing;
@@ -432,8 +768,11 @@ function buildExtractionSummary(matchedMap: Map<LandFieldName, ExtractedFieldDTO
 
   return {
     fields,
+    buyerName: buyerField?.extractedValue ?? null,
+    buyerField,
     structured: {
       ownerName: getVal('ownerName'),
+      buyerName: buyerField?.extractedValue ?? null,
       surveyNumber: getVal('surveyNumber'),
       khasraNumber: getVal('khasraNumber'),
       khataNumber: getVal('khataNumber'),
@@ -465,7 +804,9 @@ export function mergeWithVisionExtraction(
   }
 
   const merged = new Map<LandFieldName, ExtractedFieldDTO>();
+  let buyerField: ExtractedFieldDTO | null = deterministic.buyerField ?? null;
   for (const field of deterministic.fields) {
+    if (field.fieldName === 'buyerName') continue;
     if (field.status !== 'not_found' && field.extractedValue) {
       merged.set(field.fieldName, field);
     }
@@ -475,6 +816,22 @@ export function mergeWithVisionExtraction(
     if (vf.status === 'not_found' || !vf.extractedValue) continue;
     const rawVal = cleanCapturedValue(vf.extractedValue);
     if (!rawVal || PLACEHOLDER_MISSING.test(rawVal)) continue;
+
+    if (vf.fieldName === 'buyerName') {
+      const confidence = Math.max(0, Math.min(99, Math.round(vf.confidence)));
+      const status: 'extracted' | 'uncertain' = vf.status === 'uncertain' ? 'uncertain' : 'extracted';
+      if (!buyerField || confidence > buyerField.confidence + 4) {
+        buyerField = {
+          fieldName: 'buyerName',
+          extractedValue: rawVal,
+          status,
+          confidence,
+          sourceSnippet: vf.sourceSnippet,
+          extractionMethod: vf.extractionMethod || 'gemini_vision_multimodal',
+        };
+      }
+      continue;
+    }
 
     let normalizedVal = rawVal;
     let status: 'extracted' | 'uncertain' = vf.status === 'uncertain' ? 'uncertain' : 'extracted';
@@ -520,6 +877,7 @@ export function mergeWithVisionExtraction(
     if (
       !existing ||
       existing.extractionMethod === 'hindi_legal_prose_parser' ||
+      existing.extractionMethod === 'english_legal_prose_parser' ||
       confidence > existing.confidence + 4
     ) {
       merged.set(vf.fieldName, {
@@ -533,6 +891,6 @@ export function mergeWithVisionExtraction(
     }
   }
 
-  return buildExtractionSummary(merged);
+  return buildExtractionSummary(merged, buyerField);
 }
 

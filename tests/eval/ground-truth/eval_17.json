@@ -1,0 +1,26 @@
+{
+  "id": "eval_17",
+  "documentFile": "docs/eval_17.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "clean_scan",
+  "variant": "standard",
+  "split": "holdout",
+  "notes": "Clean high-contrast English PNG scan rendered from SVG.",
+  "fields": {
+    "ownerName": "Demo Scan Alpha",
+    "surveyNumber": "SYN-170/1A",
+    "khasraNumber": "SYN-17/1",
+    "khataNumber": "KH-1701",
+    "area": "1.85",
+    "areaUnit": "Hectare",
+    "village": "Samplepur",
+    "tehsil": "Demo Tehsil",
+    "district": "Testnagar",
+    "landType": "Agricultural",
+    "ownershipDetails": "Bhumidhar Synthetic",
+    "mutationNumber": "MUT-SYN-170",
+    "registrationNumber": "REG-SYN-1701"
+  }
+}

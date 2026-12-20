@@ -1,0 +1,26 @@
+{
+  "id": "eval_24",
+  "documentFile": "docs/eval_24.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "degraded_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Degraded English scan (skew -2.6deg, blur 1.25, scale 0.72, speckles 260).",
+  "fields": {
+    "ownerName": "Degraded Holder Three",
+    "surveyNumber": "SYN-240/C",
+    "khasraNumber": "SYN-24/6",
+    "khataNumber": "KH-2403",
+    "area": "150.00",
+    "areaUnit": "Sq. Meter",
+    "village": "Blurwadi",
+    "tehsil": "Model Taluka",
+    "district": "Mockpur",
+    "landType": "Residential",
+    "ownershipDetails": "Freehold Synthetic",
+    "mutationNumber": "MUT-SYN-240",
+    "registrationNumber": "REG-SYN-2403"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "id": "eval_15",
+  "documentFile": "docs/eval_15.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng+hin",
+  "script": "bilingual",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "holdout",
+  "notes": "Multi-field lines separated by | pipes (tests whether extractor drops inline second column).",
+  "fields": {
+    "ownerName": "Sample Holder Fifteen",
+    "surveyNumber": "715/2",
+    "khasraNumber": "58",
+    "khataNumber": null,
+    "area": "2.05",
+    "areaUnit": "Acre",
+    "village": "मोकमपुर",
+    "tehsil": "डेमो",
+    "district": "Mockpur",
+    "landType": "Grazing / Pasture",
+    "ownershipDetails": "Community Pasture (Synthetic)",
+    "mutationNumber": null,
+    "registrationNumber": null
+  }
+}

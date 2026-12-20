@@ -1,0 +1,26 @@
+{
+  "id": "eval_01",
+  "documentFile": "docs/eval_01.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Clean English Form 7/12 synthetic text with all 13 fields.",
+  "fields": {
+    "ownerName": "Demo Holder One",
+    "surveyNumber": "SYN-101/1A",
+    "khasraNumber": "SYN-11/2",
+    "khataNumber": "KH-SYN-1001",
+    "area": "2.40",
+    "areaUnit": "Hectare",
+    "village": "Samplepur",
+    "tehsil": "Demo Tehsil",
+    "district": "Testnagar",
+    "landType": "Irrigated Agricultural",
+    "ownershipDetails": "Bhumidhar Class I (Synthetic)",
+    "mutationNumber": "MUT-SYN-101",
+    "registrationNumber": "REG-SYN-1001"
+  }
+}

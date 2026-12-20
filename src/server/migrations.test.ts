@@ -75,6 +75,11 @@ test('committed ./drizzle migrations cover all 9 schema tables, indexes, and for
     )
   ).join('\n');
   assert.match(allMigrationSql, /"token_version" integer DEFAULT 0 NOT NULL/);
+  assert.match(allMigrationSql, /CREATE TABLE "rate_limits"/);
+  assert.match(allMigrationSql, /"reset_at" timestamp with time zone NOT NULL/);
+  assert.match(allMigrationSql, /CREATE INDEX "idx_rate_limits_reset_at"/);
+  assert.match(allMigrationSql, /CREATE TABLE "document_jobs"/);
+  assert.match(allMigrationSql, /CREATE INDEX "idx_document_jobs_claim"/);
 });
 
 test('isStartupMigrationsEnabled only enables startup migrations when BHOOMI_RUN_MIGRATIONS==="true"', () => {

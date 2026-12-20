@@ -1,0 +1,10 @@
+SYNTHETIC EVALUATION FIXTURE — SPLIT AREA UNIT
+Khatedar Name = Demo Khatedar Eight
+Survey # = SYN-822/A
+Area = 4.25
+Measurement Unit = Bigha
+Village Name = Bighagram
+Sub-Division = South Block
+District = Samplezilla
+Category = Barren / Wasteland
+Registration ID = REG-SYN-8008

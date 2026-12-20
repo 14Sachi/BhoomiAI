@@ -1,0 +1,26 @@
+{
+  "id": "eval_27",
+  "documentFile": "docs/eval_27.png",
+  "documentType": "scanned_image",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "clean_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Clean Hindi/Devanagari PNG scan rendered with Noto Sans Devanagari.",
+  "fields": {
+    "ownerName": "नमूना धारक सत्ताईस",
+    "surveyNumber": "270/1",
+    "khasraNumber": "27/1",
+    "khataNumber": "2701",
+    "area": "2.15",
+    "areaUnit": "Hectare",
+    "village": "नमूनाग्राम",
+    "tehsil": "परीक्षण तहसील",
+    "district": "नमूनानगर",
+    "landType": "Irrigated Agricultural",
+    "ownershipDetails": "संक्रमणीय भूमिधर",
+    "mutationNumber": "नाम-270",
+    "registrationNumber": "निब-2701"
+  }
+}

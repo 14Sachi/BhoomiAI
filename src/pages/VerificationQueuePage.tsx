@@ -212,7 +212,14 @@ export function VerificationQueuePage() {
                       <ConfidenceText
                         score={rec.overallConfidence}
                         tier={rec.confidenceTier}
-                        isIncomplete={isRecordIncomplete(rec)}
+                        isIncomplete={isRecordIncomplete(rec, rec.documentKindHint)}
+                        ocrConfidence={rec.ocrConfidence}
+                        extractionConfidence={rec.extractionConfidence}
+                        extractedFieldCount={rec.extractedFieldCount}
+                        ocrStatus={rec.ocrStatus}
+                        processingStatus={rec.documentProcessingStatus}
+                        failureReason={rec.ocrFailureReason}
+                        errorInfo={rec.ocrErrorInfo}
                       />
                     </td>
                     <td className="py-3 px-4">

@@ -1,0 +1,26 @@
+{
+  "id": "eval_32",
+  "documentFile": "docs/eval_32.png",
+  "documentType": "scanned_image",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "degraded_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Degraded Hindi/Devanagari scan (skew -1.6deg, blur 0.7, scale 0.84, speckles 130).",
+  "fields": {
+    "ownerName": "धुंधला धारक बत्तीस",
+    "surveyNumber": "320/1",
+    "khasraNumber": "27/1",
+    "khataNumber": "2701",
+    "area": "2.80",
+    "areaUnit": "Hectare",
+    "village": "नमूनाग्राम",
+    "tehsil": "परीक्षण तहसील",
+    "district": "नमूनानगर",
+    "landType": "Irrigated Agricultural",
+    "ownershipDetails": "संक्रमणीय भूमिधर",
+    "mutationNumber": "नाम-320",
+    "registrationNumber": "निब-3201"
+  }
+}

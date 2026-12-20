@@ -1,0 +1,26 @@
+{
+  "id": "eval_21",
+  "documentFile": "docs/eval_21.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "clean_scan",
+  "variant": "tricky",
+  "split": "holdout",
+  "notes": "Clean high-contrast English PNG scan rendered from SVG.",
+  "fields": {
+    "ownerName": "Model Scan Epsilon",
+    "surveyNumber": "SYN-210/3",
+    "khasraNumber": null,
+    "khataNumber": "KH-2105",
+    "area": "0.75",
+    "areaUnit": "Hectare",
+    "village": "Greenfield",
+    "tehsil": "South Block",
+    "district": "Testnagar",
+    "landType": "Unirrigated Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": "MUT-SYN-210",
+    "registrationNumber": null
+  }
+}

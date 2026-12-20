@@ -14,6 +14,7 @@ import {
   changeLocalUserPassword,
   getAuthProvisioningStatus,
   logoutUserSession,
+  resetLocalPasswordWithPasscode,
 } from '../services/authWorkflowService.ts';
 import { createLoginRateLimiter } from '../services/httpSecurity.ts';
 import { z } from '../zodSetup.ts';
@@ -33,6 +34,12 @@ export const loginSchema = z.object({
 
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
+  newPassword: z.string().min(8).max(128),
+});
+
+export const resetPasswordSchema = z.object({
+  email: z.string().email().max(160),
+  adminPasscode: z.string().min(1),
   newPassword: z.string().min(8).max(128),
 });
 
@@ -69,7 +76,7 @@ export function createAuthRouter(options: { storage: StorageProvider }): Router 
         return;
       }
 
-      setSessionCookie(res, result.sessionPayload);
+      setSessionCookie(res, result.sessionPayload, req);
       res.status(201).json({ user: result.user });
     } catch (error) {
       console.error('Bootstrap admin failed:', error);
@@ -91,7 +98,7 @@ export function createAuthRouter(options: { storage: StorageProvider }): Router 
         return;
       }
 
-      setSessionCookie(res, result.sessionPayload);
+      setSessionCookie(res, result.sessionPayload, req);
       res.json({ user: result.user });
     } catch (error) {
       console.error('Login failed:', error);
@@ -119,7 +126,7 @@ export function createAuthRouter(options: { storage: StorageProvider }): Router 
       return;
     }
 
-    setSessionCookie(res, result.sessionPayload);
+    setSessionCookie(res, result.sessionPayload, req);
     res.json({ user: result.user });
   });
 
@@ -147,7 +154,7 @@ export function createAuthRouter(options: { storage: StorageProvider }): Router 
         return;
       }
 
-      setSessionCookie(res, result.sessionPayload);
+      setSessionCookie(res, result.sessionPayload, req);
       res.json({ ok: true });
     } catch (error) {
       console.error('Password change failed:', error);
@@ -155,9 +162,33 @@ export function createAuthRouter(options: { storage: StorageProvider }): Router 
     }
   });
 
+  router.post('/auth/reset-password', loginRateLimiter, async (req, res) => {
+    const parsed = resetPasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Valid email, recovery passcode, and a new password of at least 8 characters are required.',
+      });
+      return;
+    }
+
+    try {
+      const result = await resetLocalPasswordWithPasscode(parsed.data);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+
+      clearSessionCookie(res, req);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Password reset failed:', error);
+      res.status(500).json({ error: 'Failed to reset password.' });
+    }
+  });
+
   router.post('/auth/logout', requireAuth, async (req: AuthRequest, res) => {
     await logoutUserSession(req.authUser!);
-    clearSessionCookie(res);
+    clearSessionCookie(res, req);
     res.json({ ok: true });
   });
 

@@ -8,29 +8,41 @@ import path from 'node:path';
 import test, { after, before, mock } from 'node:test';
 import express from 'express';
 import { eq, inArray, sql } from 'drizzle-orm';
-import { db, pool } from '../db/index.ts';
-import { auditLogs, documents, landRecords, users } from '../db/schema.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
 import {
-  getStorageProvider,
-  originalStorageKey,
-  processedStorageKey,
-} from '../storage/storageProvider.ts';
-import { createHelmetMiddleware } from '../../server.ts';
-import {
-  createSessionToken,
-  GoogleAuthError,
-  hashPassword,
-  resolveSessionSecret,
-  SESSION_COOKIE_NAME,
-  upsertGoogleUser,
-} from './authService.ts';
-import { createApiRouter } from './routes.ts';
-import {
-  FIXTURES_DIR,
-  processSampleDocumentBatch,
-  SAMPLE_DOCUMENTS,
-} from './sampleBatch.ts';
+  createMigratedPGlitePool,
+  type PGlitePoolAdapter,
+} from './testPostgresHelper.ts';
+
+type DbModule = typeof import('../db/index.ts');
+type SchemaModule = typeof import('../db/schema.ts');
+type FirebaseAdminModule = typeof import('../lib/firebase-admin.ts');
+type StorageModule = typeof import('../storage/storageProvider.ts');
+type ServerModule = typeof import('../../server.ts');
+type AuthServiceModule = typeof import('./authService.ts');
+type RoutesModule = typeof import('./routes.ts');
+type SampleBatchModule = typeof import('./sampleBatch.ts');
+
+let pgPool: PGlitePoolAdapter;
+let db: DbModule['db'];
+let auditLogs: SchemaModule['auditLogs'];
+let documents: SchemaModule['documents'];
+let landRecords: SchemaModule['landRecords'];
+let users: SchemaModule['users'];
+let adminAuth: FirebaseAdminModule['adminAuth'];
+let getStorageProvider: StorageModule['getStorageProvider'];
+let originalStorageKey: StorageModule['originalStorageKey'];
+let processedStorageKey: StorageModule['processedStorageKey'];
+let createHelmetMiddleware: ServerModule['createHelmetMiddleware'];
+let createSessionToken: AuthServiceModule['createSessionToken'];
+let GoogleAuthError: AuthServiceModule['GoogleAuthError'];
+let hashPassword: AuthServiceModule['hashPassword'];
+let resolveSessionSecret: AuthServiceModule['resolveSessionSecret'];
+let SESSION_COOKIE_NAME: AuthServiceModule['SESSION_COOKIE_NAME'];
+let upsertGoogleUser: AuthServiceModule['upsertGoogleUser'];
+let createApiRouter: RoutesModule['createApiRouter'];
+let FIXTURES_DIR: SampleBatchModule['FIXTURES_DIR'];
+let processSampleDocumentBatch: SampleBatchModule['processSampleDocumentBatch'];
+let SAMPLE_DOCUMENTS: SampleBatchModule['SAMPLE_DOCUMENTS'];
 
 function extractSessionCookie(res: Response): string {
   const setCookies =
@@ -65,6 +77,38 @@ let adminToken = '';
 let officerToken = '';
 
 before(async () => {
+  // Boot isolated in-process PGlite (real PostgreSQL WASM) & apply ./drizzle migrations
+  // BEFORE importing modules that initialize the database pool singleton.
+  pgPool = await createMigratedPGlitePool();
+
+  const [dbMod, schemaMod, firebaseMod, storageMod, serverMod, authMod, routesMod, sampleMod] =
+    await Promise.all([
+      import('../db/index.ts'),
+      import('../db/schema.ts'),
+      import('../lib/firebase-admin.ts'),
+      import('../storage/storageProvider.ts'),
+      import('../../server.ts'),
+      import('./authService.ts'),
+      import('./routes.ts'),
+      import('./sampleBatch.ts'),
+    ]);
+
+  ({ db } = dbMod);
+  ({ auditLogs, documents, landRecords, users } = schemaMod);
+  ({ adminAuth } = firebaseMod);
+  ({ getStorageProvider, originalStorageKey, processedStorageKey } = storageMod);
+  ({ createHelmetMiddleware } = serverMod);
+  ({
+    createSessionToken,
+    GoogleAuthError,
+    hashPassword,
+    resolveSessionSecret,
+    SESSION_COOKIE_NAME,
+    upsertGoogleUser,
+  } = authMod);
+  ({ createApiRouter } = routesMod);
+  ({ FIXTURES_DIR, processSampleDocumentBatch, SAMPLE_DOCUMENTS } = sampleMod);
+
   const app = express();
   app.use(createHelmetMiddleware(false));
   app.use(express.json());
@@ -109,7 +153,7 @@ after(async () => {
     }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await pool.end();
+    await pgPool.end();
   }
 });
 
@@ -218,7 +262,7 @@ test('two concurrent bootstrap requests create exactly one admin and subsequent 
     const winnerRes = resA.status === 201 ? resA : resB;
     const winnerSetCookie = extractSessionCookie(winnerRes);
     assert.match(winnerSetCookie, /HttpOnly/i);
-    assert.match(winnerSetCookie, /Secure/i);
+    assert.doesNotMatch(winnerSetCookie, /;\s*Secure\b/i);
     assert.match(winnerSetCookie, /SameSite=Strict/i);
     const winnerBody = (await winnerRes.json()) as {
       token?: string;
@@ -350,7 +394,7 @@ test('administrator can create officer and reviewer accounts via POST /api/users
   assert.equal(loginRes.status, 200);
   const loginSetCookie = extractSessionCookie(loginRes);
   assert.match(loginSetCookie, /HttpOnly/i);
-  assert.match(loginSetCookie, /Secure/i);
+  assert.doesNotMatch(loginSetCookie, /;\s*Secure\b/i);
   assert.match(loginSetCookie, /SameSite=Strict/i);
   const loginBody = (await loginRes.json()) as { token?: string; user: { role: string } };
   assert.equal(loginBody.token, undefined, 'Login response must not expose token in JSON');

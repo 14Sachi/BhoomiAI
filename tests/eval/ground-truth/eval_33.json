@@ -1,0 +1,26 @@
+{
+  "id": "eval_33",
+  "documentFile": "docs/eval_33.png",
+  "documentType": "scanned_image",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "degraded_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Degraded Hindi/Devanagari scan (skew 2.1deg, blur 0.95, scale 0.78, speckles 200).",
+  "fields": {
+    "ownerName": "पुराना किसान तैंतीस",
+    "surveyNumber": "330/2",
+    "khasraNumber": "28/3",
+    "khataNumber": "2802",
+    "area": "5.25",
+    "areaUnit": "Acre",
+    "village": "उदाहरणपुर",
+    "tehsil": "मॉडल तालुका",
+    "district": "टेस्टनगर",
+    "landType": "Agricultural",
+    "ownershipDetails": "संयुक्त खातेदार",
+    "mutationNumber": "नाम-330",
+    "registrationNumber": "निब-3302"
+  }
+}

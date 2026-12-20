@@ -298,6 +298,50 @@ export async function changeLocalUserPassword(params: {
   };
 }
 
+export async function resetLocalPasswordWithPasscode(params: {
+  email: string;
+  adminPasscode: string;
+  newPassword: string;
+}): Promise<{ ok: true } | { ok: false; status: 401 | 403; error: string }> {
+  const envPasscode = process.env['BHOOMI_ADMIN_PASSCODE']?.trim();
+  if (!envPasscode) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'Password recovery is disabled because BHOOMI_ADMIN_PASSCODE is not configured on the server.',
+    };
+  }
+
+  const passcodeValid = safeComparePasscode(params.adminPasscode, envPasscode);
+  const email = params.email.trim().toLowerCase();
+  const userRow = passcodeValid ? await findUserByEmail(email) : null;
+
+  if (!passcodeValid || !userRow || userRow.authProvider !== 'local' || !userRow.isActive) {
+    // Perform dummy scrypt work to keep error timing uniform across invalid passcode / unknown email
+    await verifyPassword(params.newPassword, null);
+    return {
+      ok: false,
+      status: 401,
+      error: 'Invalid email or recovery passcode.',
+    };
+  }
+
+  const newHash = await hashPassword(params.newPassword);
+  const updated = await updatePasswordAndBumpTokenVersion(userRow.id, newHash);
+
+  await recordAuditLog({
+    actorUserId: updated.id,
+    actorLabel: `${updated.fullName} (${updated.role})`,
+    action: 'password_reset',
+    entityType: 'user',
+    entityId: updated.id,
+    details: { method: 'admin_passcode' },
+  });
+
+  return { ok: true };
+}
+
 export async function logoutUserSession(user: AuthUser): Promise<void> {
   await bumpUserTokenVersion(user.id);
   await recordAuditLog({

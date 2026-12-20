@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -40,6 +41,28 @@ export interface GeminiVisionValidationResult {
 
 const DEFAULT_VALIDATION_TIMEOUT_MS = 5000;
 const PLACEHOLDER_MODEL_RE = /^(?:model|my_gemini_vision_model|your_gemini_vision_model)$/i;
+
+function readAppVersion(): string {
+  const candidates: Array<string | URL> = [
+    path.resolve(process.cwd(), 'package.json'),
+    new URL('../package.json', import.meta.url),
+    new URL('../../package.json', import.meta.url),
+  ];
+  for (const candidate of candidates) {
+    try {
+      const raw = readFileSync(candidate, 'utf8');
+      const pkg = JSON.parse(raw) as { version?: unknown };
+      if (typeof pkg.version === 'string' && pkg.version.trim()) {
+        return pkg.version.trim();
+      }
+    } catch {
+      // Try next candidate path
+    }
+  }
+  return process.env['npm_package_version']?.trim() || '0.0.0';
+}
+
+export const APP_USER_AGENT = `bhoomiai/${readAppVersion()}`;
 
 let cachedClient: GoogleGenAI | null = null;
 let cachedClientApiKey: string | null = null;
@@ -99,7 +122,7 @@ function getGeminiClient(): GoogleGenAI | null {
       apiKey,
       httpOptions: {
         headers: {
-          'User-Agent': 'aistudio-build',
+          'User-Agent': APP_USER_AGENT,
         },
       },
     });

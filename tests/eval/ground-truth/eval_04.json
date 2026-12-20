@@ -1,0 +1,26 @@
+{
+  "id": "eval_04",
+  "documentFile": "docs/eval_04.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Clean English mutation extract with Guntha unit.",
+  "fields": {
+    "ownerName": "Test Occupant Four",
+    "surveyNumber": "SYN-415/2",
+    "khasraNumber": "SYN-44/7",
+    "khataNumber": "KH-SYN-4004",
+    "area": "12.00",
+    "areaUnit": "Guntha",
+    "village": "Dummykheda",
+    "tehsil": "East Tehsil",
+    "district": "Samplezilla",
+    "landType": "Commercial",
+    "ownershipDetails": "Leasehold (Synthetic)",
+    "mutationNumber": "MUT-SYN-404",
+    "registrationNumber": "REG-SYN-4004"
+  }
+}

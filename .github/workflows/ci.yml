@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -13,27 +14,7 @@ jobs:
     name: Typecheck, Test, Build & Security Audit
     runs-on: ubuntu-latest
 
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: bhoomiai_test
-          POSTGRES_USER: bhoomiai
-          POSTGRES_PASSWORD: bhoomiai_ci_password
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
     env:
-      SQL_HOST: 127.0.0.1
-      SQL_PORT: "5432"
-      SQL_DB_NAME: bhoomiai_test
-      SQL_USER: bhoomiai
-      SQL_PASSWORD: bhoomiai_ci_password
       SESSION_SECRET: ci-test-session-secret-minimum-32-chars-long
       VITE_FIREBASE_API_KEY: ci-placeholder-firebase-api-key
       VITE_FIREBASE_AUTH_DOMAIN: ci-bhoomiai.firebaseapp.com
@@ -69,17 +50,182 @@ jobs:
         if: steps.tessdata-cache.outputs.cache-hit != 'true'
         run: npm run prepare-tessdata
 
-      - name: Apply database migrations
-        run: npm run db:migrate
-
       - name: TypeScript typecheck
         run: npx tsc --noEmit
 
-      - name: Run full test suite
+      - name: Run full test suite (PGlite, no external DB required)
         run: npm test
 
-      - name: Build production bundle
-        run: npx vite build
+      - name: Build production bundles (client + server)
+        run: npm run build
 
       - name: Security audit (production dependencies, fail on high+)
         run: npm audit --omit=dev --audit-level=high
+
+  postgres-smoke:
+    name: Optional PostgreSQL 16 Migration & Smoke Check
+    runs-on: ubuntu-latest
+    continue-on-error: true
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: bhoomiai_test
+          POSTGRES_USER: bhoomiai
+          POSTGRES_PASSWORD: bhoomiai_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      SQL_HOST: 127.0.0.1
+      SQL_PORT: "5432"
+      SQL_DB_NAME: bhoomiai_test
+      SQL_USER: bhoomiai
+      SQL_PASSWORD: bhoomiai_ci_password
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply database migrations against PostgreSQL 16
+        run: npm run db:migrate
+
+      - name: Verify live PostgreSQL connectivity
+        run: npx tsx -e "(async () => { const { checkDatabaseHealth } = await import('./src/server/repositories/authRepository.ts'); await checkDatabaseHealth(); console.log('PostgreSQL smoke check passed.'); process.exit(0); })().catch((e) => { console.error(e); process.exit(1); })"
+
+  e2e-and-a11y:
+    name: E2E Smoke & Accessibility (Playwright + axe-core)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: bhoomiai_e2e
+          POSTGRES_USER: bhoomiai
+          POSTGRES_PASSWORD: bhoomiai_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: production
+      PORT: "3000"
+      APP_URL: http://127.0.0.1:3000
+      BASE_URL: http://127.0.0.1:3000
+      SQL_HOST: 127.0.0.1
+      SQL_PORT: "5432"
+      SQL_DB_NAME: bhoomiai_e2e
+      SQL_USER: bhoomiai
+      SQL_PASSWORD: bhoomiai_ci_password
+      SESSION_SECRET: ci-e2e-session-secret-minimum-32-chars-long
+      BHOOMI_ADMIN_PASSCODE: ci-e2e-bootstrap-passcode
+      BHOOMI_RUN_MIGRATIONS: "true"
+      STORAGE_DRIVER: local
+      FIREBASE_PROJECT_ID: ci-bhoomiai
+      VITE_FIREBASE_API_KEY: ci-placeholder-firebase-api-key
+      VITE_FIREBASE_AUTH_DOMAIN: ci-bhoomiai.firebaseapp.com
+      VITE_FIREBASE_PROJECT_ID: ci-bhoomiai
+      VITE_FIREBASE_APP_ID: 1:000000000000:web:ci-placeholder
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Ghostscript for scanned PDF OCR support
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ghostscript
+
+      - name: Cache Tesseract traineddata
+        id: tessdata-cache
+        uses: actions/cache@v4
+        with:
+          path: uploads/tessdata
+          key: tessdata-${{ runner.os }}-eng-hin-v1
+
+      - name: Prepare Tesseract traineddata
+        if: steps.tessdata-cache.outputs.cache-hit != 'true'
+        run: npm run prepare-tessdata
+
+      - name: Install Playwright Chromium browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Build production bundles (client + server)
+        run: npm run build
+
+      - name: Start compiled server and wait for health check
+        run: |
+          mkdir -p test-results
+          node dist-server/server.js > test-results/server.log 2>&1 &
+          SERVER_PID=$!
+          echo "SERVER_PID=${SERVER_PID}" >> "$GITHUB_ENV"
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/api/health >/dev/null; then
+              echo "Server healthy after ${i}s"
+              exit 0
+            fi
+            if ! kill -0 "${SERVER_PID}" 2>/dev/null; then
+              echo "Server exited prematurely:"
+              cat test-results/server.log
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "Timed out waiting for /api/health:"
+          cat test-results/server.log
+          exit 1
+
+      - name: Run Playwright E2E smoke test
+        run: npx playwright test
+
+      - name: Run axe-core accessibility audit (fail on serious or critical)
+        run: bash scripts/verify-a11y-axe.sh
+
+      - name: Stop server
+        if: always()
+        run: |
+          if [ -n "${SERVER_PID:-}" ] && kill -0 "${SERVER_PID}" 2>/dev/null; then
+            kill "${SERVER_PID}" || true
+            wait "${SERVER_PID}" || true
+          fi
+
+      - name: Upload Playwright traces, screenshots, and logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-a11y-artifacts
+          if-no-files-found: ignore
+          retention-days: 14
+          path: |
+            test-results/
+            playwright-report/
+

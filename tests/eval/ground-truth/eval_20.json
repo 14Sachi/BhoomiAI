@@ -1,0 +1,26 @@
+{
+  "id": "eval_20",
+  "documentFile": "docs/eval_20.png",
+  "documentType": "scanned_image",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "clean_scan",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Clean high-contrast English PNG scan rendered from SVG.",
+  "fields": {
+    "ownerName": "Mock Scan Delta",
+    "surveyNumber": "SYN-200/A",
+    "khasraNumber": "SYN-20/2",
+    "khataNumber": "KH-2004",
+    "area": "6.00",
+    "areaUnit": "Guntha",
+    "village": "Dummykheda",
+    "tehsil": "East Tehsil",
+    "district": "Samplezilla",
+    "landType": "Commercial",
+    "ownershipDetails": "Leasehold Synthetic",
+    "mutationNumber": "MUT-SYN-200",
+    "registrationNumber": "REG-SYN-2004"
+  }
+}

@@ -1,16 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, RefreshCw, Search } from 'lucide-react';
 import {
   ConfidenceText,
+  PipelineStageProgress,
   ValidationStatusText,
   VerificationStatusText,
   formatBytes,
   formatDateTime,
 } from '../components/StatusText.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useI18n } from '../context/I18nContext.tsx';
 import { bhoomiApi } from '../services/api.ts';
-import type { ConfidenceTier } from '../types/bhoomi.ts';
+import type { ConfidenceTier, OcrFailureReason } from '../types/bhoomi.ts';
 
 type HistoryDocItem = {
   id: number;
@@ -28,6 +30,10 @@ type HistoryDocItem = {
   ocrStatus: string | null;
   ocrEngine: string | null;
   ocrConfidence: number | null;
+  extractionConfidence?: number | null;
+  extractedFieldCount?: number | null;
+  ocrFailureReason?: OcrFailureReason | null;
+  ocrErrorInfo?: string | null;
   ocrTimeMs: number | null;
   landRecordId: number | null;
   verificationStatus: string | null;
@@ -39,7 +45,11 @@ type HistoryDocItem = {
 
 export function ProcessingHistoryPage() {
   const { t } = useI18n();
+  const { user } = useAuth();
+  const canRerunOcr = user?.role === 'administrator' || user?.role === 'officer';
   const [docs, setDocs] = useState<HistoryDocItem[]>([]);
+  const [rerunningId, setRerunningId] = useState<number | null>(null);
+  const [rerunMessage, setRerunMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -86,6 +96,115 @@ export function ProcessingHistoryPage() {
   useEffect(() => {
     loadHistory();
   }, [loadHistory]);
+
+  const pollTimerRef = useRef<number | null>(null);
+  const pollDelayRef = useRef<number>(1500);
+  const activeDocIds = docs
+    .filter((d) => d.processingStatus === 'queued' || d.processingStatus === 'processing')
+    .map((d) => d.id);
+  const activeIdsKey = activeDocIds.join(',');
+
+  useEffect(() => {
+    if (!activeIdsKey) {
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      pollDelayRef.current = 1500;
+      return;
+    }
+
+    let cancelled = false;
+    const idsToPoll = activeIdsKey.split(',').map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0);
+
+    const schedulePoll = (delayMs: number) => {
+      pollTimerRef.current = window.setTimeout(async () => {
+        if (cancelled) return;
+        const updates = await Promise.all(
+          idsToPoll.map(async (id) => {
+            try {
+              return await bhoomiApi.getDocumentStatus(id);
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (cancelled) return;
+
+        const byId = new Map(
+          updates.filter((u): u is NonNullable<typeof u> => u !== null).map((u) => [u.documentId, u]),
+        );
+
+        if (byId.size > 0) {
+          setDocs((prev) =>
+            prev.map((doc) => {
+              const status = byId.get(doc.id);
+              if (!status) return doc;
+              return {
+                ...doc,
+                processingStatus: status.processingStatus,
+                currentStage: status.currentStage,
+                errorMessage: status.errorMessage,
+                ocrStatus: status.ocrStatus,
+                ocrEngine: status.ocrEngine,
+                ocrConfidence: status.ocrConfidence,
+                ocrFailureReason: status.ocrFailureReason,
+                ocrErrorInfo: status.ocrErrorInfo,
+                landRecordId: status.landRecordId,
+                verificationStatus: status.verificationStatus,
+                validationStatus: status.validationStatus,
+                overallConfidence: status.overallConfidence,
+                confidenceTier: status.confidenceTier,
+                isIncomplete: status.isIncomplete,
+              };
+            }),
+          );
+        }
+
+        const stillActive = Array.from(byId.values()).some(
+          (u) => u.processingStatus === 'queued' || u.processingStatus === 'processing',
+        );
+        if (stillActive && !cancelled) {
+          const nextDelay = Math.min(10000, Math.round(delayMs * 1.5));
+          pollDelayRef.current = nextDelay;
+          schedulePoll(nextDelay);
+        }
+      }, delayMs);
+    };
+
+    schedulePoll(pollDelayRef.current);
+
+    return () => {
+      cancelled = true;
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, [activeIdsKey]);
+
+  const handleRerunOcr = async (docId: number) => {
+    setRerunningId(docId);
+    setRerunMessage(null);
+    try {
+      const res = await bhoomiApi.rerunDocumentOcr(docId);
+      await loadHistory();
+      setRerunMessage({
+        type: res.processingStatus === 'failed' ? 'error' : 'success',
+        text:
+          res.processingStatus === 'failed'
+            ? res.errorMessage || `OCR failed again for DOC-${docId}.`
+            : `Re-run OCR completed for DOC-${docId}${res.meanConfidence != null ? ` (${res.meanConfidence.toFixed(1)}%)` : ''}.${res.warning ? ` ${res.warning}` : ''}`,
+      });
+    } catch (err) {
+      setRerunMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : `Failed to re-run OCR for DOC-${docId}.`,
+      });
+    } finally {
+      setRerunningId(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -150,8 +269,9 @@ export function ProcessingHistoryPage() {
             className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B]"
           >
             <option value="all">{t('history.statusAll')}</option>
-            <option value="completed">completed</option>
+            <option value="queued">queued</option>
             <option value="processing">processing</option>
+            <option value="completed">completed</option>
             <option value="failed">failed</option>
           </select>
         </div>
@@ -207,6 +327,19 @@ export function ProcessingHistoryPage() {
         </div>
       )}
 
+      {rerunMessage && (
+        <div
+          role={rerunMessage.type === 'error' ? 'alert' : 'status'}
+          className={`p-3.5 rounded-md border text-sm ${
+            rerunMessage.type === 'success'
+              ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
+              : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+          }`}
+        >
+          {rerunMessage.text}
+        </div>
+      )}
+
       <div className="bg-white border border-[#DCE3E0] rounded-lg overflow-hidden">
         {loading ? (
           <div role="status" className="p-8 text-center text-sm text-[#4B5B6B]">
@@ -257,9 +390,13 @@ export function ProcessingHistoryPage() {
                     </td>
                     <td className="py-3 px-4 font-mono tabular-nums text-xs text-[#334155] whitespace-nowrap">
                       <div>{doc.documentType}</div>
-                      <div className="text-[#4B5B6B]">
+                      <div className="text-[#4B5B6B] mb-1">
                         {formatBytes(doc.fileSizeBytes)} · {doc.languageHint}
                       </div>
+                      <PipelineStageProgress
+                        status={doc.processingStatus}
+                        stage={doc.currentStage}
+                      />
                     </td>
                     <td className="py-3 px-4 font-mono tabular-nums text-xs text-[#334155] whitespace-nowrap">
                       <div>{doc.ocrEngine || '—'}</div>
@@ -269,11 +406,20 @@ export function ProcessingHistoryPage() {
                       </div>
                     </td>
                     <td className="py-3 px-4">
-                      {doc.overallConfidence !== null ? (
+                      {doc.processingStatus === 'failed' ||
+                      doc.ocrStatus === 'failed' ||
+                      doc.overallConfidence !== null ? (
                         <ConfidenceText
-                          score={doc.overallConfidence}
+                          score={doc.overallConfidence ?? 0}
                           tier={doc.confidenceTier ?? undefined}
                           isIncomplete={doc.isIncomplete}
+                          ocrConfidence={doc.ocrConfidence}
+                          extractionConfidence={doc.extractionConfidence}
+                          extractedFieldCount={doc.extractedFieldCount}
+                          ocrStatus={doc.ocrStatus}
+                          processingStatus={doc.processingStatus}
+                          failureReason={doc.ocrFailureReason}
+                          errorInfo={doc.ocrErrorInfo ?? doc.errorMessage}
                         />
                       ) : (
                         <span className="text-xs text-[#4B5B6B]">—</span>
@@ -293,7 +439,22 @@ export function ProcessingHistoryPage() {
                         <span className="text-xs text-[#4B5B6B]">—</span>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap text-xs">
+                    <td className="py-3 px-4 text-right whitespace-nowrap text-xs space-x-3">
+                      {canRerunOcr &&
+                        (doc.processingStatus === 'failed' || doc.ocrStatus === 'failed') && (
+                          <button
+                            type="button"
+                            disabled={rerunningId === doc.id}
+                            onClick={() => handleRerunOcr(doc.id)}
+                            className="inline-flex items-center gap-1 font-medium text-[#0F1D2B] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] px-2.5 py-1 rounded disabled:opacity-50"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${rerunningId === doc.id ? 'animate-spin' : ''}`}
+                              aria-hidden="true"
+                            />
+                            <span>{rerunningId === doc.id ? 'Re-running…' : 'Re-run OCR'}</span>
+                          </button>
+                        )}
                       {doc.landRecordId ? (
                         <Link
                           to={`/records/${doc.landRecordId}`}
@@ -302,7 +463,7 @@ export function ProcessingHistoryPage() {
                           {t('history.openRecord', { id: doc.landRecordId })}
                         </Link>
                       ) : (
-                        <span className="text-[#4B5B6B]">—</span>
+                        !canRerunOcr && <span className="text-[#4B5B6B]">—</span>
                       )}
                     </td>
                   </tr>

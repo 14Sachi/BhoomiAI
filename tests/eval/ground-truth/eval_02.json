@@ -1,0 +1,26 @@
+{
+  "id": "eval_02",
+  "documentFile": "docs/eval_02.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "standard",
+  "split": "holdout",
+  "notes": "Clean English Jamabandi with Acres unit.",
+  "fields": {
+    "ownerName": "Sample Farmer Two",
+    "surveyNumber": "SYN-204/3",
+    "khasraNumber": "SYN-22/5",
+    "khataNumber": "KH-SYN-2002",
+    "area": "5.50",
+    "areaUnit": "Acre",
+    "village": "Testwadi",
+    "tehsil": "North Block",
+    "district": "Demodist",
+    "landType": "Unirrigated Agricultural",
+    "ownershipDetails": "Joint Tenure (Synthetic)",
+    "mutationNumber": "MUT-SYN-202",
+    "registrationNumber": "REG-SYN-2002"
+  }
+}

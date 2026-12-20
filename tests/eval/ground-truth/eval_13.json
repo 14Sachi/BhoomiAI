@@ -1,0 +1,26 @@
+{
+  "id": "eval_13",
+  "documentFile": "docs/eval_13.txt",
+  "documentType": "plain_text",
+  "languageHint": "eng+hin",
+  "script": "bilingual",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Mixed Devanagari/English labels (गट क्रमांक, फेरफार क्र., भूमि किस्म).",
+  "fields": {
+    "ownerName": "डेमो धारक तेरह",
+    "surveyNumber": "SYN-530/2",
+    "khasraNumber": "SYN-95/1",
+    "khataNumber": "KH-SYN-1300",
+    "area": "1.60",
+    "areaUnit": "Hectare",
+    "village": "सैंपलवाडी",
+    "tehsil": "Haveli Demo",
+    "district": "Testnagar",
+    "landType": "Irrigated Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": "FER-SYN-13",
+    "registrationNumber": "REG-SYN-1300"
+  }
+}

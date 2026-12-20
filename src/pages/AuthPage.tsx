@@ -4,15 +4,17 @@ import { LanguageSwitcher } from '../components/LanguageSwitcher.tsx';
 import { BhoomiLogo } from '../components/StatusText.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useI18n } from '../context/I18nContext.tsx';
-import { ApiError } from '../services/api.ts';
+import { ApiError, bhoomiApi } from '../services/api.ts';
 
-type AuthMode = 'login' | 'bootstrap';
+type AuthMode = 'login' | 'bootstrap' | 'forgot';
 
 export function AuthPage() {
   const {
     authStatus,
     pendingApprovalMessage,
+    sessionEndedMessage,
     clearPendingApproval,
+    clearSessionEnded,
     loginWithPassword,
     bootstrapAdmin,
     loginWithGoogle,
@@ -25,19 +27,27 @@ export function AuthPage() {
   const [fullName, setFullName] = useState('');
   const [department, setDepartment] = useState('District Land Revenue Office');
   const [adminPasscode, setAdminPasscode] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
+
+  const canBootstrapAdmin = authStatus !== null && authStatus.hasAdmin === false;
 
   useEffect(() => {
-    if (authStatus && !authStatus.hasAdmin) {
+    if (canBootstrapAdmin) {
       setMode('bootstrap');
+    } else if (authStatus?.hasAdmin === true && mode === 'bootstrap') {
+      setMode('login');
     }
-  }, [authStatus]);
+  }, [authStatus, canBootstrapAdmin, mode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccessNotice(null);
     clearPendingApproval();
+    clearSessionEnded();
     setSubmitting(true);
     try {
       if (mode === 'bootstrap') {
@@ -48,6 +58,21 @@ export function AuthPage() {
           department,
           adminPasscode: adminPasscode || undefined,
         });
+      } else if (mode === 'forgot') {
+        if (password !== confirmPassword) {
+          setError(t('auth.resetMismatchError'));
+          return;
+        }
+        await bhoomiApi.resetPassword({
+          email,
+          adminPasscode,
+          newPassword: password,
+        });
+        setPassword('');
+        setConfirmPassword('');
+        setAdminPasscode('');
+        setSuccessNotice(t('auth.resetSuccess'));
+        setMode('login');
       } else {
         await loginWithPassword(email, password);
       }
@@ -61,6 +86,7 @@ export function AuthPage() {
   const handleGoogleSignIn = async () => {
     setError(null);
     clearPendingApproval();
+    clearSessionEnded();
     setSubmitting(true);
     try {
       await loginWithGoogle();
@@ -146,7 +172,7 @@ export function AuthPage() {
             <LanguageSwitcher variant="light" />
           </div>
 
-          {(!authStatus || !authStatus.hasAdmin) && (
+          {mode !== 'forgot' && canBootstrapAdmin && (
             <div
               role="tablist"
               aria-label="Authentication Mode"
@@ -194,11 +220,28 @@ export function AuthPage() {
           )}
 
           <h2 className="text-xl font-bold text-[#0F1D2B]">
-            {mode === 'bootstrap' ? t('auth.formHeadingBootstrap') : t('auth.formHeadingSignIn')}
+            {mode === 'bootstrap'
+              ? t('auth.formHeadingBootstrap')
+              : mode === 'forgot'
+                ? t('auth.formHeadingForgot')
+                : t('auth.formHeadingSignIn')}
           </h2>
           <p className="mt-1.5 text-sm text-[#4B5B6B]">
-            {mode === 'bootstrap' ? t('auth.formSubBootstrap') : t('auth.formSubSignIn')}
+            {mode === 'bootstrap'
+              ? t('auth.formSubBootstrap')
+              : mode === 'forgot'
+                ? t('auth.formSubForgot')
+                : t('auth.formSubSignIn')}
           </p>
+
+          {sessionEndedMessage && !pendingApprovalMessage && !error && (
+            <div
+              role="status"
+              className="mt-4 p-3 rounded-md bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E]"
+            >
+              {sessionEndedMessage}
+            </div>
+          )}
 
           {pendingApprovalMessage && (
             <div
@@ -207,6 +250,15 @@ export function AuthPage() {
             >
               <p className="font-semibold text-[#78350F]">Account Pending Administrator Approval</p>
               <p>{pendingApprovalMessage}</p>
+            </div>
+          )}
+
+          {successNotice && (
+            <div
+              role="status"
+              className="mt-4 p-3 rounded-md bg-[#F0FDF4] border border-[#BBF7D0] text-xs text-[#166534]"
+            >
+              {successNotice}
             </div>
           )}
 
@@ -258,13 +310,53 @@ export function AuthPage() {
               />
             </div>
 
+            {mode === 'forgot' && (
+              <div>
+                <label
+                  htmlFor="auth-recovery-passcode"
+                  className="block text-xs font-medium text-[#334155] mb-1"
+                >
+                  {t('auth.recoveryPasscodeLabel')}
+                </label>
+                <input
+                  id="auth-recovery-passcode"
+                  type="password"
+                  required
+                  value={adminPasscode}
+                  onChange={(e) => setAdminPasscode(e.target.value)}
+                  placeholder={t('auth.recoveryPasscodePlaceholder')}
+                  className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] focus:border-[#14533C]"
+                />
+              </div>
+            )}
+
             <div>
-              <label
-                htmlFor="auth-password"
-                className="block text-xs font-medium text-[#334155] mb-1"
-              >
-                {t('auth.passwordLabel')} {mode !== 'login' && '(minimum 8 characters)'}
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="auth-password"
+                  className="block text-xs font-medium text-[#334155]"
+                >
+                  {mode === 'forgot'
+                    ? t('auth.newPasswordLabel')
+                    : `${t('auth.passwordLabel')}${mode === 'bootstrap' ? ' (minimum 8 characters)' : ''}`}
+                </label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('forgot');
+                      setError(null);
+                      setSuccessNotice(null);
+                      setPassword('');
+                      setConfirmPassword('');
+                      setAdminPasscode('');
+                    }}
+                    className="text-xs font-medium text-[#14533C] hover:underline focus:outline-none focus:underline whitespace-nowrap"
+                  >
+                    {t('auth.forgotLink')}
+                  </button>
+                )}
+              </div>
               <input
                 id="auth-password"
                 type="password"
@@ -276,6 +368,27 @@ export function AuthPage() {
                 className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] focus:border-[#14533C]"
               />
             </div>
+
+            {mode === 'forgot' && (
+              <div>
+                <label
+                  htmlFor="auth-confirm-password"
+                  className="block text-xs font-medium text-[#334155] mb-1"
+                >
+                  {t('auth.confirmPasswordLabel')}
+                </label>
+                <input
+                  id="auth-confirm-password"
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] focus:border-[#14533C]"
+                />
+              </div>
+            )}
 
             {mode === 'bootstrap' && (
               <div>
@@ -325,6 +438,11 @@ export function AuthPage() {
                   <UserCheck className="w-4 h-4" aria-hidden="true" />
                   <span>{submitting ? t('auth.working') : t('auth.submitBootstrap')}</span>
                 </>
+              ) : mode === 'forgot' ? (
+                <>
+                  <Lock className="w-4 h-4" aria-hidden="true" />
+                  <span>{submitting ? t('auth.resetting') : t('auth.submitReset')}</span>
+                </>
               ) : (
                 <>
                   <Lock className="w-4 h-4" aria-hidden="true" />
@@ -332,6 +450,22 @@ export function AuthPage() {
                 </>
               )}
             </button>
+
+            {mode === 'forgot' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError(null);
+                  setPassword('');
+                  setConfirmPassword('');
+                  setAdminPasscode('');
+                }}
+                className="w-full px-4 py-2 text-xs font-medium text-[#334155] hover:text-[#0F1D2B] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-md transition-colors"
+              >
+                {t('auth.backToSignIn')}
+              </button>
+            )}
           </form>
 
           <div className="my-5 flex items-center gap-3">

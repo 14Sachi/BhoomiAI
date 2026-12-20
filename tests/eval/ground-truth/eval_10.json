@@ -1,0 +1,26 @@
+{
+  "id": "eval_10",
+  "documentFile": "docs/eval_10.txt",
+  "documentType": "plain_text",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "standard",
+  "split": "eval",
+  "notes": "Hindi Jamabandi with alternate Devanagari labels (रकबा, मौजा, जनपद) and एकड़ unit.",
+  "fields": {
+    "ownerName": "कृत्रिम किसान दस",
+    "surveyNumber": "260/2",
+    "khasraNumber": "88/ख",
+    "khataNumber": "0102",
+    "area": "6.50",
+    "areaUnit": "Acre",
+    "village": "उदाहरणपुर",
+    "tehsil": "मॉडल तालुका",
+    "district": "टेस्टनगर",
+    "landType": "Unirrigated Agricultural",
+    "ownershipDetails": "संयुक्त खातेदार (कृत्रिम)",
+    "mutationNumber": "नाम-SYN-10",
+    "registrationNumber": "निब-SYN-010"
+  }
+}

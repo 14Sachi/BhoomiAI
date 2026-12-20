@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+dist-server/
 coverage/
 .DS_Store
 *.log
@@ -10,4 +11,7 @@ uploads/
 .aistudio/
 public/assets/aistudio/
 firebase-applet-config.json
-
+test-results/
+playwright-report/
+.playwright-cli/
+.data/

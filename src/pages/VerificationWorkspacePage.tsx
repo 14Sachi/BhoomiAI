@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   ExternalLink,
+  RefreshCw,
   Save,
   XCircle,
 } from 'lucide-react';
@@ -17,7 +18,9 @@ import {
   formatActionLabel,
   formatDateTime,
 } from '../components/StatusText.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { useI18n } from '../context/I18nContext.tsx';
+import { getDisplayOcrFailureText } from '../pipeline/ocrFailure.ts';
 import { bhoomiApi, fetchProtectedFileBlob } from '../services/api.ts';
 import {
   isRecordIncomplete,
@@ -34,12 +37,15 @@ export function VerificationWorkspacePage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { t } = useI18n();
+  const { user } = useAuth();
+  const canRerunOcr = user?.role === 'administrator' || user?.role === 'officer';
   const recordId = Number(id);
 
   const [record, setRecord] = useState<LandRecordDetail | null>(null);
   const [formValues, setFormValues] = useState<Record<LandFieldName, string>>(
     {} as Record<LandFieldName, string>,
   );
+  const [buyerNameValue, setBuyerNameValue] = useState('');
   const [notes, setNotes] = useState('');
   const [activeTab, setActiveTab] = useState<InspectorTab>('original');
   const [originalPreview, setOriginalPreview] = useState<{
@@ -51,6 +57,7 @@ export function VerificationWorkspacePage() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'verified' | 'rejected' | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null,
@@ -75,6 +82,7 @@ export function VerificationWorkspacePage() {
         }
       }
       setFormValues(nextValues);
+      setBuyerNameValue(rec.buyerName || '');
 
       try {
         const orig = await fetchProtectedFileBlob(rec.document.id, 'original');
@@ -123,6 +131,10 @@ export function VerificationWorkspacePage() {
         const trimmed = (formValues[name] || '').trim();
         payload[name] = trimmed === '' ? null : trimmed;
       }
+      const trimmedBuyer = buyerNameValue.trim();
+      if ((trimmedBuyer || null) !== (record.buyerName || null)) {
+        payload.buyerName = trimmedBuyer === '' ? null : trimmedBuyer;
+      }
       const res = await bhoomiApi.saveRecordCorrections(record.id, payload, notes);
       await loadRecord();
       setFeedback({
@@ -152,6 +164,10 @@ export function VerificationWorkspacePage() {
         const trimmed = (formValues[name] || '').trim();
         payload[name] = trimmed === '' ? null : trimmed;
       }
+      const trimmedBuyer = buyerNameValue.trim();
+      if ((trimmedBuyer || null) !== (record.buyerName || null)) {
+        payload.buyerName = trimmedBuyer === '' ? null : trimmedBuyer;
+      }
       await bhoomiApi.saveRecordCorrections(record.id, payload, notes);
       await bhoomiApi.submitVerificationDecision(record.id, decision, notes);
       setConfirmAction(null);
@@ -171,6 +187,30 @@ export function VerificationWorkspacePage() {
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRerunOcr = async () => {
+    if (!record) return;
+    setRerunning(true);
+    setFeedback(null);
+    try {
+      const res = await bhoomiApi.rerunDocumentOcr(record.document.id);
+      await loadRecord();
+      setFeedback({
+        type: res.processingStatus === 'failed' ? 'error' : 'success',
+        message:
+          res.processingStatus === 'failed'
+            ? res.errorMessage || 'OCR failed again.'
+            : `Re-run OCR completed${res.meanConfidence != null ? ` (${res.meanConfidence.toFixed(1)}%)` : ''}.${res.warning ? ` ${res.warning}` : ''}`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to re-run OCR.',
+      });
+    } finally {
+      setRerunning(false);
     }
   };
 
@@ -258,15 +298,44 @@ export function VerificationWorkspacePage() {
             <ConfidenceText
               score={record.overallConfidence}
               tier={record.confidenceTier}
-              isIncomplete={isRecordIncomplete(record)}
+              isIncomplete={isRecordIncomplete(record, record.documentKindHint)}
+              ocrConfidence={record.ocr?.meanConfidence ?? record.ocrConfidence}
+              extractionConfidence={record.extractionConfidence}
+              extractedFieldCount={record.extractedFieldCount}
+              ocrStatus={record.ocr?.processingStatus ?? record.ocrStatus}
+              processingStatus={record.document.processingStatus}
+              failureReason={record.ocr?.failureReason ?? record.ocrFailureReason}
+              errorInfo={record.ocr?.errorInfo ?? record.document.errorMessage}
             />
+            <span aria-hidden="true">·</span>
+            <span className="font-medium text-[#334155]">
+              {record.documentKindHint === 'sale_deed'
+                ? t('upload.kindSaleDeed')
+                : t('upload.kindExtract')}
+            </span>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {canRerunOcr &&
+            (record.document.processingStatus === 'failed' ||
+              record.ocr?.processingStatus === 'failed') && (
+              <button
+                type="button"
+                disabled={saving || rerunning}
+                onClick={handleRerunOcr}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#0F1D2B] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${rerunning ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{rerunning ? 'Re-running OCR…' : 'Re-run OCR'}</span>
+              </button>
+            )}
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || rerunning}
             onClick={handleSaveCorrections}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#0F1D2B] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-md transition-colors whitespace-nowrap"
           >
@@ -488,12 +557,29 @@ export function VerificationWorkspacePage() {
                       <span aria-hidden="true">·</span>
                       <span>Lang: {record.ocr.languageUsed}</span>
                       <span aria-hidden="true">·</span>
-                      <span>Mean Conf: {record.ocr.meanConfidence.toFixed(1)}%</span>
+                      {record.ocr.processingStatus === 'failed' ||
+                      record.document.processingStatus === 'failed' ? (
+                        <span className="text-[#B91C1C] font-semibold">
+                          {getDisplayOcrFailureText(
+                            record.ocr.failureReason,
+                            record.ocr.errorInfo ?? record.document.errorMessage,
+                            record.ocr.processingStatus,
+                          )}
+                        </span>
+                      ) : (
+                        <span>Mean Conf: {record.ocr.meanConfidence.toFixed(1)}%</span>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span>{record.ocr.wordCount} words</span>
                     </div>
                     {record.ocr.errorInfo && (
-                      <p className="p-2.5 rounded bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E]">
+                      <p
+                        className={`p-2.5 rounded border text-xs ${
+                          record.ocr.processingStatus === 'failed'
+                            ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                            : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+                        }`}
+                      >
                         {record.ocr.errorInfo}
                       </p>
                     )}
@@ -565,11 +651,13 @@ export function VerificationWorkspacePage() {
               {LAND_FIELD_ORDER.map((fieldName) => {
                 const meta = fieldMap.get(fieldName);
                 const isMissing = !formValues[fieldName]?.trim();
-                const isRequired =
-                  fieldName === 'ownerName' ||
-                  fieldName === 'surveyNumber' ||
-                  fieldName === 'area' ||
-                  fieldName === 'village';
+                const isSaleDeed = record.documentKindHint === 'sale_deed';
+                const isRequired = isSaleDeed
+                  ? fieldName === 'ownerName' || fieldName === 'village'
+                  : fieldName === 'ownerName' ||
+                    fieldName === 'surveyNumber' ||
+                    fieldName === 'area' ||
+                    fieldName === 'village';
 
                 return (
                   <div
@@ -626,6 +714,41 @@ export function VerificationWorkspacePage() {
                   </div>
                 );
               })}
+              {(record.buyerName || record.buyerField || record.documentKindHint === 'sale_deed') && (
+                <div className="sm:col-span-2 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="field-buyerName"
+                      className="text-xs font-medium text-[#334155]"
+                    >
+                      Buyer / Purchaser
+                    </label>
+                    <span className="font-mono tabular-nums text-[11px] text-[#4B5B6B]">
+                      {record.buyerField?.status === 'corrected'
+                        ? 'Corrected · 100%'
+                        : record.buyerField?.status === 'not_found' || !record.buyerField
+                          ? t('common.notFound')
+                          : `${Math.round(record.buyerField.confidence)}%`}
+                    </span>
+                  </div>
+                  <input
+                    id="field-buyerName"
+                    type="text"
+                    value={buyerNameValue}
+                    onChange={(e) => setBuyerNameValue(e.target.value)}
+                    placeholder={!buyerNameValue.trim() ? t('workspace.missingPlaceholder') : undefined}
+                    className="w-full px-3 py-2 text-sm rounded-md border border-[#CBD5E1] focus:border-[#14533C] bg-white text-[#0F1D2B]"
+                  />
+                  {record.buyerField?.sourceSnippet && (
+                    <p
+                      className="text-[11px] text-[#4B5B6B] truncate font-mono"
+                      title={record.buyerField.sourceSnippet}
+                    >
+                      Source: {record.buyerField.sourceSnippet}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="mt-5 pt-4 border-t border-[#E5EAE8]">

@@ -1,0 +1,26 @@
+{
+  "id": "eval_14",
+  "documentFile": "docs/eval_14.txt",
+  "documentType": "plain_text",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Hindi partial record with उपलब्ध नहीं / लागू नहीं placeholders and missing optional fields.",
+  "fields": {
+    "ownerName": "अनाम नमूना चौदह",
+    "surveyNumber": "608/क",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "0.80",
+    "areaUnit": "Hectare",
+    "village": "पुरानाग्राम",
+    "tehsil": null,
+    "district": "नमूनानगर",
+    "landType": null,
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": null
+  }
+}

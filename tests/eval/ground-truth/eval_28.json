@@ -1,0 +1,26 @@
+{
+  "id": "eval_28",
+  "documentFile": "docs/eval_28.png",
+  "documentType": "scanned_image",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "clean_scan",
+  "variant": "standard",
+  "split": "holdout",
+  "notes": "Clean Hindi/Devanagari PNG scan rendered with Noto Sans Devanagari.",
+  "fields": {
+    "ownerName": "उदाहरण किसान अट्ठाईस",
+    "surveyNumber": "280/2",
+    "khasraNumber": "28/3",
+    "khataNumber": "2802",
+    "area": "4.50",
+    "areaUnit": "Acre",
+    "village": "उदाहरणपुर",
+    "tehsil": "मॉडल तालुका",
+    "district": "टेस्टनगर",
+    "landType": "Agricultural",
+    "ownershipDetails": "संयुक्त खातेदार",
+    "mutationNumber": "नाम-280",
+    "registrationNumber": "निब-2802"
+  }
+}

@@ -214,7 +214,7 @@ export function getOpenApiSpec() {
     path: '/api/documents/upload',
     tags: ['Documents'],
     security: [{ cookieAuth: [] }],
-    summary: 'Upload up to 5 land-record documents and execute the 7-stage pipeline (administrator, officer)',
+    summary: 'Upload up to 5 land-record documents and enqueue them for asynchronous 7-stage processing (administrator, officer)',
     request: {
       body: {
         content: {
@@ -228,11 +228,14 @@ export function getOpenApiSpec() {
       },
     },
     responses: {
-      201: {
-        description: 'Documents accepted and processed',
+      202: {
+        description: 'Documents validated, stored, and queued for background processing',
         content: {
           'application/json': {
-            schema: z.object({ results: z.array(z.record(z.string(), z.unknown())) }),
+            schema: z.object({
+              documentIds: z.array(z.number().int()),
+              results: z.array(z.record(z.string(), z.unknown())),
+            }),
           },
         },
       },
@@ -282,6 +285,37 @@ export function getOpenApiSpec() {
           },
         },
       },
+    },
+  });
+
+  registry.registerPath({
+    method: 'get',
+    path: '/api/documents/{id}/status',
+    tags: ['Documents'],
+    security: [{ cookieAuth: [] }],
+    summary: 'Poll asynchronous pipeline stage, status, and error message for a document',
+    request: { params: idPathParams },
+    responses: {
+      200: {
+        description: 'Current processing status and stage provenance',
+        content: {
+          'application/json': {
+            schema: z.object({
+              id: z.number().int(),
+              documentId: z.number().int(),
+              status: z.string(),
+              processingStatus: z.string(),
+              stage: z.string(),
+              currentStage: z.string(),
+              errorMessage: z.string().nullable(),
+              pipelineStages: z.array(z.record(z.string(), z.unknown())),
+              landRecordId: z.number().int().nullable(),
+            }),
+          },
+        },
+      },
+      400: { description: 'Invalid document ID', content: { 'application/json': { schema: errorSchema } } },
+      404: { description: 'Document not found', content: { 'application/json': { schema: errorSchema } } },
     },
   });
 

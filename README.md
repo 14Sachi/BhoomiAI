@@ -60,7 +60,16 @@ flowchart LR
    ```bash
    cp .env.example .env
    ```
-   Edit `.env` to point `SQL_HOST`, `SQL_PORT`, `SQL_DB_NAME`, `SQL_USER`, and `SQL_PASSWORD` at your PostgreSQL instance, and set `BHOOMI_ADMIN_PASSCODE`. For production (`NODE_ENV=production`), also configure `SESSION_SECRET` (`>= 32` chars), `FIREBASE_PROJECT_ID` (or `VITE_FIREBASE_PROJECT_ID`), and `STORAGE_DRIVER=local` (or `gcs` with `GCS_BUCKET`). See the [Environment Variables](#environment-variables) table below.
+   Edit `.env` to point `SQL_HOST`, `SQL_PORT`, `SQL_DB_NAME`, `SQL_USER`, and `SQL_PASSWORD` at your PostgreSQL instance, and set `BHOOMI_ADMIN_PASSCODE`. Generate a stable `SESSION_SECRET` (`>= 32` chars) to keep sessions valid across restarts and deployments:
+   - **Bash / macOS / Linux**:
+     ```bash
+     echo "SESSION_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" >> .env
+     ```
+   - **PowerShell (Windows)**:
+     ```powershell
+     "SESSION_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" | Add-Content .env
+     ```
+   For production (`NODE_ENV=production`), `SESSION_SECRET`, `FIREBASE_PROJECT_ID` (or `VITE_FIREBASE_PROJECT_ID`), and `STORAGE_DRIVER=local` (or `gcs` with `GCS_BUCKET`) are required. See the [Environment Variables](#environment-variables) table below.
 
 3. **Run database migrations and fetch OCR language data**
    Ensure the database user configured in `SQL_ADMIN_USER` (or `SQL_USER` if `SQL_ADMIN_USER` is omitted) has DDL/schema-creation privileges on `SQL_DB_NAME`, then run:
@@ -127,6 +136,7 @@ docker run --rm -p 3000:3000 \
 npm run lint                       # Type-check with tsc --noEmit
 npm test                           # Run pipeline + supertest/PGlite RBAC integration suites
 npm run build                      # Build production Vite bundle into dist/
+npm run eval                       # Run deterministic 36-doc synthetic eval suite -> docs/eval-results.md
 npm audit --omit=dev --audit-level=high  # Audit production dependencies
 ```
 
@@ -142,7 +152,7 @@ npm audit --omit=dev --audit-level=high  # Audit production dependencies
 | `SQL_ADMIN_USER` / `SQL_ADMIN_PASSWORD` | Migration only | Falls back to `SQL_USER` / `SQL_PASSWORD` | Elevated DDL credentials for `npm run db:migrate`. |
 | `DATABASE_URL` | Optional (migrations) | — | Alternative Postgres connection URI accepted by `src/db/migrate.ts`. |
 | `BHOOMI_RUN_MIGRATIONS` | No | `false` | Set `"true"` to run `./drizzle` migrations before server startup. |
-| `SESSION_SECRET` | **Yes in production** | Ephemeral dev secret | HMAC-SHA256 signing key (`>= 32` chars); server refuses prod startup if missing/short. |
+| `SESSION_SECRET` | **Yes in production** | Persisted `.data/dev-session-secret` | HMAC-SHA256 signing key (`>= 32` chars); persisted locally in dev (mode `0600`) when unset; server refuses prod startup if missing/short. |
 | `BHOOMI_ADMIN_PASSCODE` | For first-run admin setup | `""` | Shared secret required by `POST /api/auth/bootstrap-admin`. |
 | `APP_URL` | Production recommended | `http://localhost:3000` | Allowed origin for CORS and CSRF `Origin`/`Referer` verification. |
 | `PORT` | No | `3000` | HTTP listen port in `server.ts`. |
@@ -177,21 +187,99 @@ npm audit --omit=dev --audit-level=high  # Audit production dependencies
 
 ## Security Model
 
-- **Session Cookies & Immediate Revocation**: Authentication issues HMAC-SHA256 tokens in `HttpOnly`, `Secure`, `SameSite=Strict` cookies (`bhoomi_session`), preventing JS token theft. Middleware validates `users.isActive` and `users.tokenVersion` on every request; logging out, changing passwords, deactivating an account, or changing a role increments `tokenVersion`.
+- **Session Cookies & Immediate Revocation**: Authentication issues HMAC-SHA256 tokens in `HttpOnly`, `SameSite=Strict` cookies (`bhoomi_session`), preventing JS token theft. The `Secure` attribute is always enabled in production and on HTTPS requests (honoring `trust proxy`), and omitted only for non-production plain HTTP requests. Middleware validates `users.isActive` and `users.tokenVersion` on every request; logging out, changing passwords, deactivating an account, or changing a role increments `tokenVersion`.
 - **CSRF, CSP & Rate Limiting**: Mutating routes validate `Origin`/`Referer` headers when cookies are present, CORS rejects unallowlisted origins, `helmet` enforces strict CSP directives (`object-src 'none'`), and `/api/auth/login` limits brute-force attempts to 5 failed logins per 15 minutes per IP + email.
 - **Upload & Parser Sandboxing**: Uploaded files undergo magic-byte inspection (`file-type`), ZIP entry/decompression/ratio checks for `.docx` (`word/document.xml` required, max 50 MB / 500 entries), a 25-page PDF ceiling, and argument-safe Ghostscript `-dSAFER` execution with timeouts and output byte limits.
 - **Private Storage & Least-Privilege DB**: Original and processed images are never exposed statically; they stream exclusively through authenticated `/api/documents/:id/file` with `Cache-Control: private, no-store`. See [SECURITY.md](SECURITY.md) for reporting guidelines and full details.
 
+## Evaluation Results
+
+Full deterministic evaluation output is committed in [docs/eval-results.md](docs/eval-results.md) and regenerated via `npm run eval` (`scripts/eval.ts`). No timestamps or wall-clock runtimes are embedded in the report.
+
+### Dataset Description
+
+- **Corpus:** 36 synthetic Indian land-record documents in `tests/eval/` (fixed generator seed `20261220`, zero real personal data).
+- **Quality mix:** 16 digital text files, 10 clean PNG scans, and 10 degraded PNG scans (skew, blur, faded ink, speckles, JPEG compression artifacts, and downscaling).
+- **Script mix:** 18 English (Latin), 16 Hindi/Devanagari (including Devanagari numerals `०-९`), and 2 bilingual English+Devanagari records.
+- **Split:** 24 `eval` / 12 `holdout` (deterministic split from seed `20261220`).
+- **Fields:** All 13 `LAND_FIELD_ORDER` fields (`422` labeled non-null instances; `468` total slots).
+- **Extractor integrity:** `src/pipeline/extractor.ts` was **not** tuned to this evaluation set.
+
+### Mode Comparison
+
+| Mode | Status | Micro P | Micro R | Micro F1 | Macro F1 | Exact (Labeled) | Norm (Labeled) | Notes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `local_only` | Ran | 89.7% | 80.3% | 84.8% | 84.7% | 79.4% | 80.3% | Local Tesseract/text path |
+| `hybrid_tiered` | Ran | 89.7% | 80.3% | 84.8% | 84.7% | 79.4% | 80.3% | No vision model active; ran local path |
+| `vision_first` | Skipped | — | — | — | — | — | — | `GEMINI_VISION_MODEL` is not set |
+
+### Per-Field Performance (`local_only` & `hybrid_tiered`)
+
+| Field | TP | FP | FN | TN | Precision | Recall | F1 | Exact Match | Norm Match |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ownerName` | 29 | 4 | 7 | 0 | 87.9% | 80.6% | 84.1% | 77.8% | 80.6% |
+| `surveyNumber` | 27 | 4 | 8 | 1 | 87.1% | 77.1% | 81.8% | 77.1% | 77.1% |
+| `khasraNumber` | 23 | 1 | 5 | 8 | 95.8% | 82.1% | 88.5% | 78.6% | 82.1% |
+| `khataNumber` | 24 | 3 | 6 | 6 | 88.9% | 80.0% | 84.2% | 80.0% | 80.0% |
+| `area` | 31 | 2 | 5 | 0 | 93.9% | 86.1% | 89.9% | 86.1% | 86.1% |
+| `areaUnit` | 32 | 0 | 4 | 0 | 100.0% | 88.9% | 94.1% | 88.9% | 88.9% |
+| `village` | 27 | 3 | 8 | 1 | 90.0% | 77.1% | 83.1% | 74.3% | 77.1% |
+| `tehsil` | 25 | 4 | 8 | 3 | 86.2% | 75.8% | 80.6% | 75.8% | 75.8% |
+| `district` | 30 | 3 | 6 | 0 | 90.9% | 83.3% | 87.0% | 83.3% | 83.3% |
+| `landType` | 24 | 7 | 10 | 2 | 77.4% | 70.6% | 73.8% | 70.6% | 70.6% |
+| `ownershipDetails` | 21 | 4 | 5 | 10 | 84.0% | 80.8% | 82.4% | 76.9% | 80.8% |
+| `mutationNumber` | 24 | 1 | 5 | 7 | 96.0% | 82.8% | 88.9% | 82.8% | 82.8% |
+| `registrationNumber` | 22 | 3 | 6 | 8 | 88.0% | 78.6% | 83.0% | 78.6% | 78.6% |
+| **Micro Total** | **339** | **39** | **83** | **46** | **89.7%** | **80.3%** | **84.8%** | **79.4%** | **80.3%** |
+| **Macro Average** | — | — | — | — | **89.7%** | **80.3%** | **84.7%** | **79.3%** | **80.3%** |
+
+### Slice & Calibration Summary (`local_only`)
+
+| Group | Slice | Docs | Mean OCR Conf | Micro F1 | Norm Match |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Quality | `digital_text` | 16 | 96.0% | 96.2% | 93.7% |
+| Quality | `clean_scan` | 10 | 92.4% | 96.8% | 96.8% |
+| Quality | `degraded_scan` | 10 | 62.6% | 52.6% | 45.2% |
+| Script | `latin` | 18 | 86.9% | 87.1% | 82.2% |
+| Script | `devanagari` | 16 | 83.1% | 80.6% | 76.5% |
+| Script | `bilingual` | 2 | 96.0% | 97.7% | 95.5% |
+| Split | `eval` / `holdout` | 24 / 12 | 84.0% / 89.1% | 82.1% / 89.9% | 76.8% / 87.3% |
+
+**Calibration (weighted ECE: 4.9 pp):** `high` tier (25 docs, mean pred `93.4%` vs observed `97.3%`, `-3.9 pp`); `medium` tier (4 docs, `77.5%` vs `69.2%`, `+8.3 pp`); `low` tier (7 docs, `24.6%` vs `18.1%`, `+6.6 pp`).
+
+### Evaluation Limitations
+
+- **Synthetic scans vs. real deeds:** PNG scans are rendered digitally with `sharp` + SVG (`DejaVu Sans` / `Noto Sans Devanagari`) and synthetic degradations; they do not model handwriting, crumpled shadows, rubber-stamp overlays, multi-page sale deeds, or real phone-camera distortion.
+- **Vision tier skipped:** `vision_first` (and vision escalation inside `hybrid_tiered`) requires both `GEMINI_API_KEY` and `GEMINI_VISION_MODEL` to be configured and validated; without a vision model, `hybrid_tiered` falls back to the same local path as `local_only`.
+- **Small sample size & duplicate context:** 36 documents (12 `holdout`) provide regression visibility rather than tight confidence intervals, and `validateLandRecord` is invoked with no existing database records so duplicate detection is not evaluated here.
+
 ## Known Limitations
 
-- **Synchronous Upload Execution**: `POST /api/documents/upload` runs all 7 pipeline stages inline during the HTTP request (`pg-boss` is declared as a dependency for queued processing, not yet wired). Very large batches of multi-page scans can hit HTTP request timeouts.
 - **Ghostscript Dependency for Image-Only PDFs**: Text-layer PDFs extract via `pdfjs-dist`, whereas rasterizing scanned image-only PDFs at 300 DPI requires the external `gs` binary to be installed on `PATH` (included automatically in the Docker image and CI workflow).
 - **Local Runtime DB Config**: Runtime database connections (`src/db/index.ts`) read `SQL_HOST`, `SQL_USER`, `SQL_PASSWORD`, and `SQL_DB_NAME`; `DATABASE_URL` is currently used only by `src/db/migrate.ts`.
+- **Single-Process Queue Worker**: By default, `pg-boss` background workers run inside the same Node.js process as the HTTP server (`QUEUE_CONCURRENCY`, default `2`, schema `pgboss`, 3 retries with exponential backoff). High-throughput deployments can run dedicated worker replicas against the same PostgreSQL queue schema.
 - **CI Status Badge Slug**: Update `OWNER/REPO` in the CI badge URL at the top of this README to match your GitHub repository path.
+
+## Troubleshooting
+
+- **Signed out after restarting the server**:
+  - In development without `SESSION_SECRET`, BhoomiAI persists a 32-byte key in `.data/dev-session-secret` (mode `0600`) so restarts keep existing sessions valid. If that file is deleted or recreated, previous cookies fail verification and the sign-in screen shows *"Your session has ended. Please sign in again."*
+  - For a permanent key across machines or container rebuilds, set `SESSION_SECRET` (`>= 32` chars) in `.env` using the one-liner in [Local Setup](#local-setup).
+  - Note: in production (`NODE_ENV=production`), the server refuses to start without `SESSION_SECRET` (`>= 32` chars).
+- **`localhost` vs. LAN IP (e.g. `http://192.168.x.x:3000`)**:
+  - Cookies are scoped per host, so signing in at `http://localhost:3000` does not sign you in at `http://127.0.0.1:3000` or your LAN IP.
+  - In development, plain HTTP requests omit the `Secure` cookie attribute so both `localhost` and LAN IPs can store the session cookie while keeping `HttpOnly` and `SameSite=Strict`. Over HTTPS (or behind a trusted proxy forwarding `X-Forwarded-Proto: https`) and in production, `Secure` is always enabled.
+  - Also ensure `APP_URL` matches the origin you open in the browser so CSRF `Origin`/`Referer` checks pass on `POST`/`PATCH`/`DELETE` requests.
+- **What `GET /api/auth/status` returns in each state**:
+  - **Fresh database (no users yet)**: `{ "hasUsers": false, "hasAdmin": false, "envAdminPasscodeConfigured": true|false }` — UI shows the **First-Run Administrator Setup** form.
+  - **Users exist, no administrator**: `{ "hasUsers": true, "hasAdmin": false }` — UI allows first-run administrator setup only when `hasAdmin` is `false`.
+  - **Administrator already exists (normal / signed-out after restart)**: `{ "hasUsers": true, "hasAdmin": true }` — UI hides the create-administrator form and shows the operator sign-in screen (with *"Your session has ended. Please sign in again."* if `/api/auth/me` returned `401`).
+  - **Request failed / database unreachable**: `/api/auth/status` returns HTTP `500`; the UI does **not** assume an administrator is missing and keeps the create-administrator form hidden.
 
 ## Roadmap
 
-- Wire `pg-boss` background workers for asynchronous multi-file ingestion with live per-stage status polling on `/history`.
+- ~~Wire `pg-boss` background workers for asynchronous multi-file ingestion with live per-stage status polling on `/history`.~~ *(Implemented: `POST /api/documents/upload` returns `202`, `GET /api/documents/:id/status` reports per-stage progress, and `/upload` + `/history` poll with backoff.)*
+- Split `pg-boss` workers into an optional standalone worker entrypoint for horizontal OCR scaling.
 - Add page-by-page selector thumbnails for multi-page PDF records inside `VerificationWorkspacePage`.
 - Expand CI with automated Playwright browser smoke tests against a live ephemeral server.
 - Add CSV/GeoJSON export options alongside existing JSONL fine-tuning dataset exports.

@@ -23,6 +23,7 @@ type StorageModule = typeof import('../storage/storageProvider.ts');
 type RoutesModule = typeof import('./routes.ts');
 type FirebaseAdminModule = typeof import('../lib/firebase-admin.ts');
 type ServerModule = typeof import('../../server.ts');
+type QueueModule = typeof import('./queue/index.ts');
 
 let pgPool: PGlitePoolAdapter;
 let schema: SchemaModule;
@@ -32,6 +33,8 @@ let storageMod: StorageModule;
 let routesMod: RoutesModule;
 let firebaseMod: FirebaseAdminModule;
 let serverMod: ServerModule;
+let queueMod: QueueModule;
+let docQueue: InstanceType<QueueModule['DocumentQueue']>;
 
 let app: Express;
 let server: http.Server;
@@ -56,7 +59,7 @@ function extractSessionCookiePair(setCookieHeaders: string[] | string | undefine
   const full = list.find((header) => header.startsWith(`${cookieName}=`));
   assert.ok(full, `Expected Set-Cookie header for ${cookieName}`);
   assert.match(full, /HttpOnly/i);
-  assert.match(full, /Secure/i);
+  assert.doesNotMatch(full, /;\s*Secure\b/i);
   assert.match(full, /SameSite=Strict/i);
   return full.split(';')[0];
 }
@@ -78,7 +81,7 @@ before(async () => {
   // BEFORE importing modules that initialize the database pool singleton.
   pgPool = await createMigratedPGlitePool();
 
-  [schema, dbMod, authMod, storageMod, routesMod, firebaseMod, serverMod] = await Promise.all([
+  [schema, dbMod, authMod, storageMod, routesMod, firebaseMod, serverMod, queueMod] = await Promise.all([
     import('../db/schema.ts'),
     import('../db/index.ts'),
     import('./authService.ts'),
@@ -86,15 +89,26 @@ before(async () => {
     import('./routes.ts'),
     import('../lib/firebase-admin.ts'),
     import('../../server.ts'),
+    import('./queue/index.ts'),
   ]);
 
   tempStorageDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bhoomi-auth-guards-int-'));
   const storage = new storageMod.LocalDiskStorageProvider(tempStorageDir);
+  docQueue = new queueMod.DocumentQueue({
+    pglite: pgPool.pglite,
+    runExclusive: (fn) => pgPool.runExclusive(fn),
+    storage,
+    concurrency: 2,
+    retryLimit: 1,
+    retryDelay: 0,
+    pollingIntervalSeconds: 0.5,
+  });
+  await docQueue.start({ startWorker: true });
 
   app = express();
   app.use(serverMod.createHelmetMiddleware(false));
   app.use(express.json());
-  app.use('/api', routesMod.createApiRouter({ storage }));
+  app.use('/api', routesMod.createApiRouter({ storage, queue: docQueue }));
 
   await new Promise<void>((resolve) => {
     server = app.listen(0, '127.0.0.1', () => {
@@ -111,6 +125,7 @@ after(async () => {
   } else {
     process.env['GEMINI_API_KEY'] = prevGeminiKey;
   }
+  await docQueue.stop(5000);
   await new Promise<void>((resolve) => server.close(() => resolve()));
   await fs.rm(tempStorageDir, { recursive: true, force: true }).catch(() => {});
   await pgPool.end();
@@ -578,7 +593,7 @@ test('4. Upload validation rejects spoofed .exe, MIME mismatch, invalid DOCX, an
   assert.equal(bombRes.body.results[0].accepted, false);
   assert.match(bombRes.body.error, /zip bomb|compression ratio/i);
 
-  // 5) Valid plain-text land record extract -> 201 and creates verifiable DB record
+  // 5) Valid plain-text land record extract -> 202 queued, then worker completes record
   const validTxt = Buffer.from(
     [
       `Owner Name: Integration Holder ${runTag}`,
@@ -600,13 +615,30 @@ test('4. Upload validation rejects spoofed .exe, MIME mismatch, invalid DOCX, an
     .set('Cookie', officerUser.cookie)
     .field('languageHint', 'eng')
     .attach('files', validTxt, { filename: `valid-extract-${runTag}.txt`, contentType: 'text/plain' })
-    .expect(201);
+    .expect(202);
 
   assert.equal(validRes.body.results[0].accepted, true);
+  assert.equal(validRes.body.results[0].processingStatus, 'queued');
   seededDocId = validRes.body.results[0].documentId as number;
-  seededCompleteRecordId = validRes.body.results[0].landRecordId as number;
   assert.ok(seededDocId > 0);
-  assert.ok(seededCompleteRecordId > 0);
+  assert.deepEqual(validRes.body.documentIds, [seededDocId]);
+
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const statusRes = await request(server)
+      .get(`/api/documents/${seededDocId}/status`)
+      .set('Cookie', officerUser.cookie)
+      .expect(200);
+    if (statusRes.body.status === 'completed') {
+      seededCompleteRecordId = statusRes.body.landRecordId as number;
+      break;
+    }
+    if (statusRes.body.status === 'failed') {
+      assert.fail(`Queued document failed unexpectedly: ${statusRes.body.errorMessage}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  assert.ok(seededCompleteRecordId > 0, 'Expected background worker to create a land record');
 });
 
 test('5. Role access matrix enforces 401/403/permitted statuses across every API endpoint', async () => {
@@ -663,6 +695,7 @@ test('5. Role access matrix enforces 401/403/permitted statuses across every API
   const allRoleReadEndpoints = [
     '/api/auth/me',
     '/api/documents',
+    `/api/documents/${seededDocId}/status`,
     `/api/documents/${seededDocId}/file?variant=original`,
     '/api/dashboard',
     '/api/records',
@@ -695,10 +728,10 @@ test('5. Role access matrix enforces 401/403/permitted statuses across every API
   await expectStatus('post', '/api/documents/upload', 'reviewer', 403, (r) =>
     r.attach('files', validUploadPayload, { filename: 'reviewer-denied.txt', contentType: 'text/plain' }),
   );
-  await expectStatus('post', '/api/documents/upload', 'officer', 201, (r) =>
+  await expectStatus('post', '/api/documents/upload', 'officer', 202, (r) =>
     r.attach('files', validUploadPayload, { filename: 'officer-ok.txt', contentType: 'text/plain' }),
   );
-  await expectStatus('post', '/api/documents/upload', 'administrator', 201, (r) =>
+  await expectStatus('post', '/api/documents/upload', 'administrator', 202, (r) =>
     r.attach('files', validUploadPayload, { filename: 'admin-ok.txt', contentType: 'text/plain' }),
   );
 

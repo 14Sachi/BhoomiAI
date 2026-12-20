@@ -3,12 +3,41 @@ import type {
   AuthUser,
   ConfidenceTier,
   DashboardMetrics,
+  DocumentKindHint,
   HybridMlStatus,
   LandRecordDetail,
   LandRecordSummary,
+  OcrFailureReason,
+  PipelineStageRecord,
   SystemValidationSettings,
   UserRole,
 } from '../types/bhoomi.ts';
+
+export interface DocumentStatusResponse {
+  id: number;
+  documentId: number;
+  status: string;
+  processingStatus: string;
+  stage: string;
+  currentStage: string;
+  errorMessage: string | null;
+  pipelineStages: PipelineStageRecord[];
+  landRecordId: number | null;
+  ocrStatus: string | null;
+  ocrEngine: string | null;
+  ocrConfidence: number | null;
+  extractionConfidence?: number | null;
+  extractedFieldCount?: number | null;
+  documentKindHint?: DocumentKindHint;
+  ocrFailureReason?: OcrFailureReason | null;
+  ocrErrorInfo?: string | null;
+  overallConfidence: number | null;
+  confidenceTier: ConfidenceTier | null;
+  isIncomplete: boolean;
+  validationStatus: string | null;
+  verificationStatus: string | null;
+  updatedAt: string;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -70,10 +99,16 @@ export async function fetchProtectedFileBlob(
 
 export const bhoomiApi = {
   getHealth: () =>
-    apiRequest<{ status: 'connected' | 'degraded'; database: string; timestamp: string }>(
-      '/api/health',
-      { skipAuth: true },
-    ),
+    apiRequest<{
+      status: 'connected' | 'degraded';
+      database: string;
+      tessdata?: {
+        allAvailable: boolean;
+        missing: string[];
+        languages: Record<string, { available: boolean; sizeBytes: number }>;
+      };
+      timestamp: string;
+    }>('/api/health', { skipAuth: true }),
 
   getAuthStatus: () =>
     apiRequest<{ hasUsers: boolean; hasAdmin: boolean; envAdminPasscodeConfigured?: boolean }>(
@@ -116,6 +151,13 @@ export const bhoomiApi = {
       body: JSON.stringify(payload),
     }),
 
+  resetPassword: (payload: { email: string; adminPasscode: string; newPassword: string }) =>
+    apiRequest<{ ok: boolean }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuth: true,
+    }),
+
   logout: () => apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
   getDashboard: () => apiRequest<DashboardMetrics>('/api/dashboard'),
@@ -124,9 +166,11 @@ export const bhoomiApi = {
     files: File[],
     languageHint: 'eng' | 'hin' | 'eng+hin',
     onProgress?: (percent: number) => void,
-  ): Promise<{ results: Array<Record<string, any>> }> => {
+    documentKind: DocumentKindHint = 'land_record_extract',
+  ): Promise<{ documentIds?: number[]; results: Array<Record<string, any>> }> => {
     const formData = new FormData();
     formData.append('languageHint', languageHint);
+    formData.append('documentKind', documentKind);
     for (const file of files) {
       formData.append('files', file);
     }
@@ -197,9 +241,11 @@ export const bhoomiApi = {
         mimeType: string;
         fileSizeBytes: number;
         documentType: string;
+        documentKindHint?: DocumentKindHint;
         languageHint: string;
         processingStatus: string;
         currentStage: string;
+        pipelineStages?: PipelineStageRecord[];
         hasProcessedImage: boolean;
         errorMessage: string | null;
         uploadedByName: string;
@@ -207,6 +253,10 @@ export const bhoomiApi = {
         ocrStatus: string | null;
         ocrEngine: string | null;
         ocrConfidence: number | null;
+        extractionConfidence?: number | null;
+        extractedFieldCount?: number | null;
+        ocrFailureReason?: OcrFailureReason | null;
+        ocrErrorInfo?: string | null;
         ocrTimeMs: number | null;
         landRecordId: number | null;
         verificationStatus: string | null;
@@ -217,6 +267,21 @@ export const bhoomiApi = {
       }>;
     }>(`/api/documents${queryStr ? `?${queryStr}` : ''}`);
   },
+
+  getDocumentStatus: (documentId: number) =>
+    apiRequest<DocumentStatusResponse>(`/api/documents/${documentId}/status`),
+
+  rerunDocumentOcr: (documentId: number) =>
+    apiRequest<{
+      documentId: number;
+      landRecordId: number | null;
+      processingStatus: 'completed' | 'failed';
+      errorMessage: string | null;
+      ocrStatus?: 'completed' | 'partial' | 'failed' | null;
+      failureReason?: OcrFailureReason | null;
+      meanConfidence?: number | null;
+      warning?: string | null;
+    }>(`/api/documents/${documentId}/rerun-ocr`, { method: 'POST' }),
 
   getRecords: (params: {
     search?: string;

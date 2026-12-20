@@ -11,28 +11,44 @@ import test, { after, before } from 'node:test';
 import express from 'express';
 import sharp from 'sharp';
 import { inArray } from 'drizzle-orm';
-import { db, pool } from '../db/index.ts';
-import { auditLogs, documents, users } from '../db/schema.ts';
-import {
-  createStorageProvider,
-  GcsStorageProvider,
-  LocalDiskStorageProvider,
-  normalizeStorageKey,
-  originalStorageKey,
-  processedStorageKey,
-  StorageConfigError,
-  StorageNotFoundError,
-  streamToBuffer,
-  type GcsBucketLike,
-  type GcsFileLike,
+import type {
+  GcsBucketLike,
+  GcsFileLike,
+  GcsStorageProvider as GcsStorageProviderType,
+  LocalDiskStorageProvider as LocalDiskStorageProviderType,
 } from '../storage/storageProvider.ts';
 import {
-  createSessionToken,
-  hashPassword,
-  SESSION_COOKIE_NAME,
-} from './authService.ts';
-import { createApiRouter } from './routes.ts';
-import { FIXTURES_DIR } from './sampleBatch.ts';
+  createMigratedPGlitePool,
+  type PGlitePoolAdapter,
+} from './testPostgresHelper.ts';
+
+type DbModule = typeof import('../db/index.ts');
+type SchemaModule = typeof import('../db/schema.ts');
+type StorageModule = typeof import('../storage/storageProvider.ts');
+type AuthServiceModule = typeof import('./authService.ts');
+type RoutesModule = typeof import('./routes.ts');
+type SampleBatchModule = typeof import('./sampleBatch.ts');
+type QueueModule = typeof import('./queue/index.ts');
+
+let pgPool: PGlitePoolAdapter;
+let db: DbModule['db'];
+let auditLogs: SchemaModule['auditLogs'];
+let documents: SchemaModule['documents'];
+let users: SchemaModule['users'];
+let createStorageProvider: StorageModule['createStorageProvider'];
+let GcsStorageProvider: StorageModule['GcsStorageProvider'];
+let LocalDiskStorageProvider: StorageModule['LocalDiskStorageProvider'];
+let normalizeStorageKey: StorageModule['normalizeStorageKey'];
+let originalStorageKey: StorageModule['originalStorageKey'];
+let processedStorageKey: StorageModule['processedStorageKey'];
+let StorageConfigError: StorageModule['StorageConfigError'];
+let StorageNotFoundError: StorageModule['StorageNotFoundError'];
+let streamToBuffer: StorageModule['streamToBuffer'];
+let createSessionToken: AuthServiceModule['createSessionToken'];
+let hashPassword: AuthServiceModule['hashPassword'];
+let SESSION_COOKIE_NAME: AuthServiceModule['SESSION_COOKIE_NAME'];
+let createApiRouter: RoutesModule['createApiRouter'];
+let FIXTURES_DIR: SampleBatchModule['FIXTURES_DIR'];
 
 class InMemoryGcsBucket implements GcsBucketLike {
   readonly objects = new Map<string, { data: Buffer; contentType?: string }>();
@@ -75,9 +91,11 @@ class InMemoryGcsBucket implements GcsBucketLike {
 let server: http.Server;
 let baseUrl = '';
 let tempLocalRoot = '';
-let localStorage: LocalDiskStorageProvider;
+let localStorage: LocalDiskStorageProviderType;
 let gcsBucket: InMemoryGcsBucket;
-let gcsStorage: GcsStorageProvider;
+let gcsStorage: GcsStorageProviderType;
+let localQueue: InstanceType<QueueModule['DocumentQueue']>;
+let gcsQueue: InstanceType<QueueModule['DocumentQueue']>;
 let officerToken = '';
 let officerUserId = 0;
 const createdDocIds: number[] = [];
@@ -85,6 +103,37 @@ const createdDocIds: number[] = [];
 const runTag = crypto.randomBytes(4).toString('hex');
 
 before(async () => {
+  // Boot isolated in-process PGlite (real PostgreSQL WASM) & apply ./drizzle migrations
+  // BEFORE importing modules that initialize the database pool singleton.
+  pgPool = await createMigratedPGlitePool();
+
+  const [dbMod, schemaMod, storageMod, authMod, routesMod, sampleMod, queueMod] = await Promise.all([
+    import('../db/index.ts'),
+    import('../db/schema.ts'),
+    import('../storage/storageProvider.ts'),
+    import('./authService.ts'),
+    import('./routes.ts'),
+    import('./sampleBatch.ts'),
+    import('./queue/index.ts'),
+  ]);
+
+  ({ db } = dbMod);
+  ({ auditLogs, documents, users } = schemaMod);
+  ({
+    createStorageProvider,
+    GcsStorageProvider,
+    LocalDiskStorageProvider,
+    normalizeStorageKey,
+    originalStorageKey,
+    processedStorageKey,
+    StorageConfigError,
+    StorageNotFoundError,
+    streamToBuffer,
+  } = storageMod);
+  ({ createSessionToken, hashPassword, SESSION_COOKIE_NAME } = authMod);
+  ({ createApiRouter } = routesMod);
+  ({ FIXTURES_DIR } = sampleMod);
+
   tempLocalRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'bhoomi-storage-test-'));
   localStorage = new LocalDiskStorageProvider(tempLocalRoot);
   gcsBucket = new InMemoryGcsBucket();
@@ -94,10 +143,33 @@ before(async () => {
     bucket: gcsBucket,
   });
 
+  localQueue = new queueMod.DocumentQueue({
+    pglite: pgPool.pglite,
+    runExclusive: (fn) => pgPool.runExclusive(fn),
+    storage: localStorage,
+    schema: 'pgboss_local',
+    concurrency: 1,
+    retryLimit: 1,
+    retryDelay: 0,
+    pollingIntervalSeconds: 0.5,
+  });
+  gcsQueue = new queueMod.DocumentQueue({
+    pglite: pgPool.pglite,
+    runExclusive: (fn) => pgPool.runExclusive(fn),
+    storage: gcsStorage,
+    schema: 'pgboss_gcs',
+    concurrency: 1,
+    retryLimit: 1,
+    retryDelay: 0,
+    pollingIntervalSeconds: 0.5,
+  });
+  await localQueue.start({ startWorker: true });
+  await gcsQueue.start({ startWorker: true });
+
   const app = express();
   app.use(express.json());
-  app.use('/api-local', createApiRouter({ storage: localStorage }));
-  app.use('/api-gcs', createApiRouter({ storage: gcsStorage }));
+  app.use('/api-local', createApiRouter({ storage: localStorage, queue: localQueue }));
+  app.use('/api-gcs', createApiRouter({ storage: gcsStorage, queue: gcsQueue }));
 
   await new Promise<void>((resolve) => {
     server = app.listen(0, '127.0.0.1', () => {
@@ -140,9 +212,11 @@ after(async () => {
       await db.delete(users).where(inArray(users.id, [officerUserId]));
     }
   } finally {
+    await localQueue.stop(5000);
+    await gcsQueue.stop(5000);
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await fs.rm(tempLocalRoot, { recursive: true, force: true }).catch(() => {});
-    await pool.end();
+    await pgPool.end();
   }
 });
 
@@ -279,15 +353,37 @@ async function runUploadAndViewerFlow(mountPath: string, verifyBackedBy: 'local'
       },
       body: form,
     });
-    assert.equal(uploadRes.status, 201);
+    assert.equal(uploadRes.status, 202);
 
     const uploadBody = (await uploadRes.json()) as {
+      documentIds: number[];
       results: Array<{ accepted: boolean; documentId: number; processingStatus: string }>;
     };
     assert.equal(uploadBody.results.length, 1);
     assert.equal(uploadBody.results[0].accepted, true);
+    assert.equal(uploadBody.results[0].processingStatus, 'queued');
     const docId = uploadBody.results[0].documentId;
+    assert.deepEqual(uploadBody.documentIds, [docId]);
     createdDocIds.push(docId);
+
+    // Wait for background pg-boss OCR worker to finish before asserting processed output
+    const deadline = Date.now() + 45000;
+    let finalStatus = '';
+    let finalError: string | null = null;
+    while (Date.now() < deadline) {
+      const statusRes = await fetch(`${baseUrl}${mountPath}/documents/${docId}/status`, {
+        headers: { Cookie: sessionCookie },
+      });
+      assert.equal(statusRes.status, 200);
+      const statusBody = (await statusRes.json()) as { status: string; errorMessage: string | null };
+      finalStatus = statusBody.status;
+      finalError = statusBody.errorMessage;
+      if (finalStatus === 'completed' || finalStatus === 'failed') {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    assert.equal(finalStatus, 'completed', `Expected completed status, got ${finalStatus} (${finalError ?? 'no error'})`);
 
     // 1. Document viewer route MUST remain authenticated
     const unauthRes = await fetch(`${baseUrl}${mountPath}/documents/${docId}/file`);

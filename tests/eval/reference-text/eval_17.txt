@@ -1,0 +1,14 @@
+SYNTHETIC LAND REVENUE EXTRACT
+CLEAN SCAN FIXTURE — NOT A REAL RECORD
+Owner Name: Demo Scan Alpha
+Survey Number: SYN-170/1A
+Khasra Number: SYN-17/1
+Khata Number: KH-1701
+Total Area: 1.85 Hectares
+Village: Samplepur
+Tehsil: Demo Tehsil
+District: Testnagar
+Land Type: Agricultural
+Ownership Details: Bhumidhar Synthetic
+Mutation Number: MUT-SYN-170
+Registration Number: REG-SYN-1701

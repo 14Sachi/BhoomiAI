@@ -1,0 +1,14 @@
+SYNTHETIC EVALUATION FIXTURE — NOT A REAL LAND RECORD
+RECORD OF RIGHTS (FORM 7/12 EXTRACT)
+Owner Name: Demo Holder One
+Survey Number: SYN-101/1A
+Khasra Number: SYN-11/2
+Khata Number: KH-SYN-1001
+Total Area: 2.40 Hectares
+Village: Samplepur
+Tehsil: Demo Tehsil
+District: Testnagar
+Land Type: Irrigated Agricultural
+Ownership Details: Bhumidhar Class I (Synthetic)
+Mutation Number: MUT-SYN-101
+Registration Number: REG-SYN-1001

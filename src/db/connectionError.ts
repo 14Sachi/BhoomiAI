@@ -1,3 +1,5 @@
+import { maskSensitiveIds } from '../pipeline/piiRedaction.ts';
+
 const DB_CONNECTION_ERROR_CODES = new Set([
   'ECONNREFUSED',
   'ENOTFOUND',
@@ -112,8 +114,8 @@ export function formatDbErrorMessage(
   env: Record<string, string | undefined> = process.env,
 ): string {
   const explicit = formatDbConnectionError(err, env);
-  if (explicit) return explicit;
-  return err instanceof Error ? err.message : 'unknown database error';
+  if (explicit) return maskSensitiveIds(explicit);
+  return maskSensitiveIds(err instanceof Error ? err.message : 'unknown database error');
 }
 
 export function createExplicitDbError(

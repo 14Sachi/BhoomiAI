@@ -1,0 +1,29 @@
+{
+  "id": "eval_43",
+  "documentFile": "docs/eval_43.txt",
+  "referenceTextFile": "reference-text/eval_43.txt",
+  "documentType": "plain_text",
+  "documentKind": "sale_deed",
+  "layout": "hindi_narrative_deed",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Hindi sale deed with विक्रेता/क्रेता labels, पत्नी relation text, and मालयती विवरण.",
+  "fields": {
+    "ownerName": "मॉडल विक्रेता दो",
+    "surveyNumber": "432/1",
+    "khasraNumber": "43/5",
+    "khataNumber": null,
+    "area": "2.20",
+    "areaUnit": "Acre",
+    "village": "सैंपलवाडी",
+    "tehsil": "उत्तर प्रखंड",
+    "district": "टेस्टनगर",
+    "landType": "Irrigated Agricultural",
+    "ownershipDetails": "पूर्ण स्वामित्व (कृत्रिम)",
+    "mutationNumber": "नाम-SYN-43",
+    "registrationNumber": null
+  }
+}

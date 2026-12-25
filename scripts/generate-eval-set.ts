@@ -1,7 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { LAND_FIELD_ORDER, type DocumentType, type LandFieldName } from '../src/types/bhoomi.ts';
+import {
+  LAND_FIELD_ORDER,
+  type DocumentKindHint,
+  type DocumentType,
+  type LandFieldName,
+} from '../src/types/bhoomi.ts';
 
 /**
  * Deterministic PRNG (Mulberry32) with fixed seed so degraded scan generation
@@ -21,10 +26,19 @@ function mulberry32(seed: number): () => number {
 
 type EvalFields = Record<LandFieldName, string | null>;
 
+type EvalLayout =
+  | 'standard_extract'
+  | 'english_narrative_deed'
+  | 'hindi_narrative_deed'
+  | 'multi_label_line'
+  | 'stamp_paper_noise';
+
 interface EvalDocSpec {
   id: string;
   ext: 'txt' | 'png';
   documentType: DocumentType;
+  documentKind?: DocumentKindHint;
+  layout?: EvalLayout;
   languageHint: 'eng' | 'hin' | 'eng+hin';
   script: 'latin' | 'devanagari' | 'bilingual';
   quality: 'digital_text' | 'clean_scan' | 'degraded_scan';
@@ -33,6 +47,8 @@ interface EvalDocSpec {
   subtitle: string;
   lines: string[];
   groundTruth: EvalFields;
+  buyerName?: string | null;
+  ownerRelation?: string | null;
   degradation?: {
     skewDeg: number;
     blurSigma: number;
@@ -49,6 +65,7 @@ interface EvalDocSpec {
 const EVAL_ROOT = path.resolve(process.cwd(), 'tests', 'eval');
 const DOCS_DIR = path.join(EVAL_ROOT, 'docs');
 const GT_DIR = path.join(EVAL_ROOT, 'ground-truth');
+const REF_DIR = path.join(EVAL_ROOT, 'reference-text');
 
 function emptyFields(overrides: Partial<EvalFields>): EvalFields {
   const fields = {} as EvalFields;
@@ -1390,40 +1407,850 @@ function buildSpecs(): EvalDocSpec[] {
   return specs;
 }
 
+function buildExtendedSpecs(): EvalDocSpec[] {
+  return [
+    // --- 9. English Narrative Sale Deeds : eval_37..eval_41 ---
+    {
+      id: 'eval_37',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'sale_deed',
+      layout: 'english_narrative_deed',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'ABSOLUTE SALE DEED',
+      subtitle: 'SYNTHETIC DEED FIXTURE',
+      lines: [
+        'SYNTHETIC EVALUATION FIXTURE — NOT A REAL DEED',
+        'ABSOLUTE SALE DEED',
+        'BY',
+        'Smt. MAYA VENDOR ONE D/o K. VENDOR W/o ARUN SAMPLE',
+        'Age: 42 years Occupation: Private Service',
+        'R/o Plot 14, Sample Colony, Testnagar 600 001',
+        'hereinafter called the "SELLER"',
+        'IN FAVOUR OF',
+        'Sri. ROHIT BUYER ONE S/o D. BUYER',
+        'Age: 38 years Occupation: Engineer',
+        'R/o Flat 202, Demo Towers, Mockpur 600 002',
+        'hereinafter called the "PURCHASER"',
+        'SCHEDULE OF PROPERTY',
+        'Survey Number: SYN-370/1A',
+        'Total Area: 1.40 Acres',
+        'Village: Deedpur',
+        'Tehsil: Sample Taluka',
+        'District: Testnagar',
+        'Registration Number: REG-SYN-3701',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'MAYA VENDOR ONE',
+        surveyNumber: 'SYN-370/1A',
+        area: '1.40',
+        areaUnit: 'Acre',
+        village: 'Deedpur',
+        tehsil: 'Sample Taluka',
+        district: 'Testnagar',
+        registrationNumber: 'REG-SYN-3701',
+      }),
+      ownerRelation: 'D/o K. VENDOR W/o ARUN SAMPLE',
+      buyerName: 'ROHIT BUYER ONE',
+      notes: 'English narrative sale deed with honorifics, D/o + W/o relation clause, SELLER/PURCHASER, and labeled property schedule.',
+    },
+    {
+      id: 'eval_38',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'sale_deed',
+      layout: 'english_narrative_deed',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'ABSOLUTE SALE DEED',
+      subtitle: 'SYNTHETIC ADDRESS-ONLY DEED',
+      lines: [
+        'SYNTHETIC EVALUATION FIXTURE — NOT A REAL DEED',
+        'ABSOLUTE SALE DEED',
+        'This Deed of Sale is executed on 15th March 2026',
+        'BY',
+        'Sri. VIKRAM SELLER TWO S/o H. SELLER',
+        'Age: 51 years Occupation: Business',
+        'R/o #12, Model Enclave, North Road, Samplecity',
+        'hereinafter called the "VENDOR"',
+        'IN FAVOUR OF',
+        'Mrs. PRIYA PURCHASER TWO W/o S. DEMO',
+        'Age: 34 years Occupation: Teacher',
+        'R/o #45, Fixture Layout, East Road, Mockcity',
+        'hereinafter called the "VENDEE"',
+        'Consideration paid for residential plot described in schedule.',
+        'Land Type: Residential',
+        'Registration Number: REG-SYN-3802',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'VIKRAM SELLER TWO',
+        landType: 'Residential',
+        registrationNumber: 'REG-SYN-3802',
+      }),
+      ownerRelation: 'S/o H. SELLER',
+      buyerName: 'PRIYA PURCHASER TWO',
+      notes: 'English sale deed with unlabelled R/o addresses only (village/tehsil/district must remain null) and no survey/area.',
+    },
+    {
+      id: 'eval_39',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'sale_deed',
+      layout: 'english_narrative_deed',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'CONVEYANCE DEED',
+      subtitle: 'SYNTHETIC DEED ABSTRACT',
+      lines: [
+        'SYNTHETIC EVALUATION FIXTURE — CONVEYANCE DEED',
+        'DEED OF ABSOLUTE SALE',
+        'BETWEEN',
+        'Mr. ANIL DEMO THREE S/o R. DEMO',
+        'Age: 47 years Occupation: Consultant',
+        'R/o 88, Test Avenue, Demo District',
+        'hereinafter referred to as the "SELLER"',
+        'AND',
+        'Ms. KAVITA MODEL THREE D/o N. MODEL',
+        'Age: 29 years Occupation: Architect',
+        'R/o 19, Park View, Mock District',
+        'hereinafter referred to as the "BUYER"',
+        'Village: Conveygram',
+        'Taluka: Model Taluka',
+        'District: Mockpur',
+        'Survey Number: SYN-390/4',
+        'Area: 220.00 Sq. Meter',
+        'Encumbrance Details: Free from all encumbrances',
+        'Mutation Number: MUT-SYN-390',
+        'Registration Number: REG-SYN-3903',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'ANIL DEMO THREE',
+        surveyNumber: 'SYN-390/4',
+        area: '220.00',
+        areaUnit: 'Sq. Meter',
+        village: 'Conveygram',
+        tehsil: 'Model Taluka',
+        district: 'Mockpur',
+        ownershipDetails: 'Free from all encumbrances',
+        mutationNumber: 'MUT-SYN-390',
+        registrationNumber: 'REG-SYN-3903',
+      }),
+      ownerRelation: 'S/o R. DEMO',
+      buyerName: 'KAVITA MODEL THREE',
+      notes: 'English conveyance deed using BETWEEN/AND and explicit Encumbrance Details label.',
+    },
+    {
+      id: 'eval_40',
+      ext: 'png',
+      documentType: 'scanned_image',
+      documentKind: 'sale_deed',
+      layout: 'english_narrative_deed',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'clean_scan',
+      variant: 'tricky',
+      title: 'ABSOLUTE SALE DEED',
+      subtitle: 'SYNTHETIC CLEAN SCAN — NOT A REAL DEED',
+      lines: [
+        'BY',
+        'Smt. NEHA SAMPLE FOUR D/o P. SAMPLE',
+        'Age: 44 years Occupation: Clerk',
+        'R/o 12 Sample Street, Testnagar',
+        'hereinafter called the "SELLER"',
+        'IN FAVOUR OF',
+        'Sri. AJAY FIXTURE FOUR S/o M. FIXTURE',
+        'Age: 39 years Occupation: Technician',
+        'Survey Number: SYN-400/2B',
+        'Total Area: 1.75 Acres',
+        'Village: ScanDeedpur',
+        'District: Testnagar',
+        'Registration Number: REG-SYN-4004',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'NEHA SAMPLE FOUR',
+        surveyNumber: 'SYN-400/2B',
+        area: '1.75',
+        areaUnit: 'Acre',
+        village: 'ScanDeedpur',
+        district: 'Testnagar',
+        registrationNumber: 'REG-SYN-4004',
+      }),
+      ownerRelation: 'D/o P. SAMPLE',
+      buyerName: 'AJAY FIXTURE FOUR',
+      notes: 'Clean PNG scan of an English narrative sale deed.',
+    },
+    {
+      id: 'eval_41',
+      ext: 'png',
+      documentType: 'scanned_image',
+      documentKind: 'sale_deed',
+      layout: 'english_narrative_deed',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'degraded_scan',
+      variant: 'tricky',
+      title: 'ABSOLUTE SALE DEED',
+      subtitle: 'SYNTHETIC DEGRADED SCAN — NOT A REAL DEED',
+      lines: [
+        'BY',
+        'Mr. SURESH TEST FIVE S/o B. TEST',
+        'Age: 55 years Occupation: Retired',
+        'R/o 77 Demo Nagar, Mockpur',
+        'hereinafter called the "SELLER"',
+        'IN FAVOUR OF',
+        'Mrs. REKHA DEMO FIVE W/o K. DEMO',
+        'Age: 46 years Occupation: Homemaker',
+        'Survey Number: SYN-410/3',
+        'Total Area: 180.50 Sq. Meter',
+        'Village: Olddeedwadi',
+        'Tehsil: Demo Tehsil',
+        'District: Mockpur',
+        'Registration Number: REG-SYN-4105',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'SURESH TEST FIVE',
+        surveyNumber: 'SYN-410/3',
+        area: '180.50',
+        areaUnit: 'Sq. Meter',
+        village: 'Olddeedwadi',
+        tehsil: 'Demo Tehsil',
+        district: 'Mockpur',
+        registrationNumber: 'REG-SYN-4105',
+      }),
+      ownerRelation: 'S/o B. TEST',
+      buyerName: 'REKHA DEMO FIVE',
+      degradation: {
+        skewDeg: -1.7,
+        blurSigma: 0.75,
+        brightness: 0.95,
+        saturation: 0.84,
+        scale: 0.82,
+        noiseSpeckles: 150,
+        bgHex: '#EAE2CE',
+        inkHex: '#35312A',
+      },
+      notes: 'Degraded PNG scan of an English narrative sale deed.',
+    },
+
+    // --- 10. Hindi Narrative Deeds : eval_42..eval_46 ---
+    {
+      id: 'eval_42',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'sale_deed',
+      layout: 'hindi_narrative_deed',
+      languageHint: 'hin',
+      script: 'devanagari',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'विक्रय पत्र (बैनामा)',
+      subtitle: 'कृत्रिम परीक्षण दस्तावेज़',
+      lines: [
+        'कृत्रिम परीक्षण दस्तावेज़ — वास्तविक बैनामा नहीं',
+        'विक्रय पत्र (बैनामा)',
+        'मैं नमूना विक्रेता एक पुत्र श्री परीक्षण पिता',
+        'निवासी ग्राम नमूनाग्राम, तहसील परीक्षण तहसील, जिला नमूनानगर',
+        'अपनी कृषि भूमि मौजा: नमूनाग्राम तहसील: परीक्षण तहसील जिला: नमूनानगर',
+        'खसरा संख्या: ४२१/२ रकबा: १.५० हेक्टेयर',
+        'बहक श्री डेमो क्रेता एक पुत्र श्री मॉडल पिता को विक्रय करता हूँ।',
+        'पंजीकरण संख्या: निब-SYN-4201',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'नमूना विक्रेता एक',
+        khasraNumber: '421/2',
+        area: '1.50',
+        areaUnit: 'Hectare',
+        village: 'नमूनाग्राम',
+        tehsil: 'परीक्षण तहसील',
+        district: 'नमूनानगर',
+        registrationNumber: 'निब-SYN-4201',
+      }),
+      notes: 'Hindi narrative sale deed with पुत्र/निवासी/बहक narrative phrasing and multi-label property line.',
+    },
+    {
+      id: 'eval_43',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'sale_deed',
+      layout: 'hindi_narrative_deed',
+      languageHint: 'hin',
+      script: 'devanagari',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'कृषि भूमि बैनामा',
+      subtitle: 'कृत्रिम अभिलेख',
+      lines: [
+        'कृत्रिम परीक्षण दस्तावेज़ — वास्तविक नहीं',
+        'बैनामा कृषि भूमि',
+        'विक्रेता का नाम: श्रीमती मॉडल विक्रेता दो पत्नी श्री डेमो पति',
+        'निवासी सैंपलवाडी, प्रखंड उत्तर प्रखंड',
+        'क्रेता का नाम: श्री परीक्षण क्रेता दो',
+        'सर्वे क्रमांक: ४३२/१',
+        'खसरा संख्या: ४३/५',
+        'कुल क्षेत्रफल: २.२० एकड़',
+        'ग्राम: सैंपलवाडी',
+        'तहसील: उत्तर प्रखंड',
+        'जिला: टेस्टनगर',
+        'भूमि का प्रकार: सिंचित कृषि',
+        'मालयती विवरण: पूर्ण स्वामित्व (कृत्रिम)',
+        'नामांतरण संख्या: नाम-SYN-43',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'मॉडल विक्रेता दो',
+        surveyNumber: '432/1',
+        khasraNumber: '43/5',
+        area: '2.20',
+        areaUnit: 'Acre',
+        village: 'सैंपलवाडी',
+        tehsil: 'उत्तर प्रखंड',
+        district: 'टेस्टनगर',
+        landType: 'Irrigated Agricultural',
+        ownershipDetails: 'पूर्ण स्वामित्व (कृत्रिम)',
+        mutationNumber: 'नाम-SYN-43',
+      }),
+      notes: 'Hindi sale deed with विक्रेता/क्रेता labels, पत्नी relation text, and मालयती विवरण.',
+    },
+    {
+      id: 'eval_44',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'sale_deed',
+      layout: 'hindi_narrative_deed',
+      languageHint: 'hin',
+      script: 'devanagari',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'दान/विक्रय विलेख',
+      subtitle: 'कृत्रिम कथात्मक दस्तावेज़',
+      lines: [
+        'कृत्रिम परीक्षण दस्तावेज़ — वास्तविक विलेख नहीं',
+        'कथात्मक विक्रय विलेख',
+        'यह विलेख दिनांक १० जनवरी २०२६ को निष्पादित हुआ।',
+        'विक्रेता: डेमो किसान तीन आत्मज कृत्रिम पिता',
+        'ग्राम उदाहरणपुर की भूमि खसरा नं. ४४३/३ क्षेत्रफल ३.१० बीघा',
+        'तहसील: मॉडल तालुका',
+        'जनपद: नमूनाज़िला',
+        'भूमि श्रेणी: असिंचित कृषि',
+        'रजिस्ट्री संख्या: रज-SYN-4403',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'डेमो किसान तीन',
+        khasraNumber: '443/3',
+        area: '3.10',
+        areaUnit: 'Bigha',
+        village: 'उदाहरणपुर',
+        tehsil: 'मॉडल तालुका',
+        district: 'नमूनाज़िला',
+        landType: 'Unirrigated Agricultural',
+        registrationNumber: 'रज-SYN-4403',
+      }),
+      notes: 'Hindi narrative deed mixing unlabelled village/khasra/area sentence with labeled tehsil/district/registry lines.',
+    },
+    {
+      id: 'eval_45',
+      ext: 'png',
+      documentType: 'scanned_image',
+      documentKind: 'sale_deed',
+      layout: 'hindi_narrative_deed',
+      languageHint: 'hin',
+      script: 'devanagari',
+      quality: 'clean_scan',
+      variant: 'tricky',
+      title: 'कृत्रिम विक्रय पत्र',
+      subtitle: 'स्वच्छ स्कैन परीक्षण — वास्तविक नहीं',
+      lines: [
+        'विक्रेता का नाम: नमूना विक्रेता चार',
+        'क्रेता का नाम: डेमो क्रेता चार',
+        'सर्वे क्रमांक: ४५१/१',
+        'खसरा संख्या: ४५/३',
+        'कुल क्षेत्रफल: १.८० हेक्टेयर',
+        'ग्राम: नमूनाग्राम',
+        'तहसील: परीक्षण तहसील',
+        'जिला: नमूनानगर',
+        'भूमि का प्रकार: कृषि',
+        'पंजीकरण संख्या: निब-4504',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'नमूना विक्रेता चार',
+        surveyNumber: '451/1',
+        khasraNumber: '45/3',
+        area: '1.80',
+        areaUnit: 'Hectare',
+        village: 'नमूनाग्राम',
+        tehsil: 'परीक्षण तहसील',
+        district: 'नमूनानगर',
+        landType: 'Agricultural',
+        registrationNumber: 'निब-4504',
+      }),
+      notes: 'Clean PNG scan of a Hindi sale deed with Devanagari numerals.',
+    },
+    {
+      id: 'eval_46',
+      ext: 'png',
+      documentType: 'scanned_image',
+      documentKind: 'sale_deed',
+      layout: 'hindi_narrative_deed',
+      languageHint: 'hin',
+      script: 'devanagari',
+      quality: 'degraded_scan',
+      variant: 'tricky',
+      title: 'कृत्रिम बैनामा स्कैन',
+      subtitle: 'क्षतिग्रस्त स्कैन परीक्षण — वास्तविक नहीं',
+      lines: [
+        'विक्रेता का नाम: पुराना विक्रेता पांच',
+        'क्रेता का नाम: मॉडल क्रेता पांच',
+        'सर्वे क्रमांक: ४६२/२',
+        'कुल क्षेत्रफल: २.४० एकड़',
+        'ग्राम: डमीवाडी',
+        'तहसील: पूर्व तहसील',
+        'जिला: टेस्टनगर',
+        'भूमि का प्रकार: कृषि',
+        'पंजीकरण संख्या: निब-4605',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'पुराना विक्रेता पांच',
+        surveyNumber: '462/2',
+        area: '2.40',
+        areaUnit: 'Acre',
+        village: 'डमीवाडी',
+        tehsil: 'पूर्व तहसील',
+        district: 'टेस्टनगर',
+        landType: 'Agricultural',
+        registrationNumber: 'निब-4605',
+      }),
+      degradation: {
+        skewDeg: 1.9,
+        blurSigma: 0.8,
+        brightness: 0.94,
+        saturation: 0.8,
+        scale: 0.8,
+        noiseSpeckles: 170,
+        bgHex: '#E6DCC6',
+        inkHex: '#3C372F',
+      },
+      notes: 'Degraded PNG scan of a Hindi sale deed.',
+    },
+
+    // --- 11. Multi-Label-Per-Line Documents : eval_47..eval_50 ---
+    {
+      id: 'eval_47',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'land_record_extract',
+      layout: 'multi_label_line',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'MULTI-COLUMN LAND EXTRACT',
+      subtitle: 'SYNTHETIC MULTI-LABEL LINES',
+      lines: [
+        'SYNTHETIC EVALUATION FIXTURE — MULTI-LABEL ROWS',
+        'Owner Name: Demo Holder Forty Seven    Land Type: Agricultural',
+        'Survey Number: SYN-470/1    Khata Number: KH-4701    Khasra Number: SYN-47/3',
+        'Total Area: 3.15 Hectares    Mutation Number: MUT-SYN-470',
+        'Village: Samplepur    Taluka: Demo Taluka    District: Testnagar',
+        'Ownership Details: Freehold (Synthetic)    Registration Number: REG-SYN-4701',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'Demo Holder Forty Seven',
+        surveyNumber: 'SYN-470/1',
+        khasraNumber: 'SYN-47/3',
+        khataNumber: 'KH-4701',
+        area: '3.15',
+        areaUnit: 'Hectare',
+        village: 'Samplepur',
+        tehsil: 'Demo Taluka',
+        district: 'Testnagar',
+        landType: 'Agricultural',
+        ownershipDetails: 'Freehold (Synthetic)',
+        mutationNumber: 'MUT-SYN-470',
+        registrationNumber: 'REG-SYN-4701',
+      }),
+      notes: 'English tabular extract packing 2-3 labeled fields per line separated by 4 spaces.',
+    },
+    {
+      id: 'eval_48',
+      ext: 'png',
+      documentType: 'scanned_image',
+      documentKind: 'land_record_extract',
+      layout: 'multi_label_line',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'clean_scan',
+      variant: 'tricky',
+      title: 'MULTI-COLUMN FORM 7/12',
+      subtitle: 'SYNTHETIC CLEAN SCAN',
+      lines: [
+        'Owner Name: Sample Holder Forty Eight',
+        'Survey Number: SYN-480/2    Khata Number: KH-4802',
+        'Khasra Number: SYN-48/4    Area: 2.25 Acres',
+        'Village: Testwadi    Tehsil: North Block',
+        'District: Mockpur    Land Type: Irrigated Agricultural',
+        'Registration Number: REG-SYN-4802',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'Sample Holder Forty Eight',
+        surveyNumber: 'SYN-480/2',
+        khasraNumber: 'SYN-48/4',
+        khataNumber: 'KH-4802',
+        area: '2.25',
+        areaUnit: 'Acre',
+        village: 'Testwadi',
+        tehsil: 'North Block',
+        district: 'Mockpur',
+        landType: 'Irrigated Agricultural',
+        registrationNumber: 'REG-SYN-4802',
+      }),
+      notes: 'Clean PNG scan with two labeled fields per line separated by spaces.',
+    },
+    {
+      id: 'eval_49',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'land_record_extract',
+      layout: 'multi_label_line',
+      languageHint: 'hin',
+      script: 'devanagari',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'बहु-लेबल खतौनी',
+      subtitle: 'कृत्रिम सारणी',
+      lines: [
+        'कृत्रिम परीक्षण दस्तावेज़ — बहु-लेबल पंक्तियाँ',
+        'भूमि स्वामी का नाम: नमूना धारक उनचास    भूमि का प्रकार: कृषि',
+        'सर्वे क्रमांक: ४९०/२    खसरा संख्या: ४९/१    खाता संख्या: ४९०१',
+        'कुल क्षेत्रफल: १.९५ हेक्टेयर    नामांतरण संख्या: नाम-SYN-49',
+        'ग्राम: नमूनाग्राम    तहसील: परीक्षण तहसील    जिला: नमूनानगर',
+        'पंजीकरण संख्या: निब-SYN-4901',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'नमूना धारक उनचास',
+        surveyNumber: '490/2',
+        khasraNumber: '49/1',
+        khataNumber: '4901',
+        area: '1.95',
+        areaUnit: 'Hectare',
+        village: 'नमूनाग्राम',
+        tehsil: 'परीक्षण तहसील',
+        district: 'नमूनानगर',
+        landType: 'Agricultural',
+        mutationNumber: 'नाम-SYN-49',
+        registrationNumber: 'निब-SYN-4901',
+      }),
+      notes: 'Hindi extract with 2-3 Devanagari labels per line separated by 4 spaces.',
+    },
+    {
+      id: 'eval_50',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'land_record_extract',
+      layout: 'multi_label_line',
+      languageHint: 'eng+hin',
+      script: 'bilingual',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'BILINGUAL TAB-SEPARATED EXTRACT',
+      subtitle: 'SYNTHETIC MULTI-LABEL',
+      lines: [
+        'SYNTHETIC BILINGUAL TAB-SEPARATED FIXTURE',
+        'Owner Name: Fixture Holder Fifty\tSurvey Number: SYN-500/1',
+        'खसरा संख्या: ५०/३\tKhata Number: KH-5001',
+        'Total Area: 4.10 Acres\tLand Type: Unirrigated Agricultural',
+        'ग्राम: मोकमपुर\tTaluka: Model Taluka\tDistrict: Samplezilla',
+        'Registration Number: REG-SYN-5001',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'Fixture Holder Fifty',
+        surveyNumber: 'SYN-500/1',
+        khasraNumber: '50/3',
+        khataNumber: 'KH-5001',
+        area: '4.10',
+        areaUnit: 'Acre',
+        village: 'मोकमपुर',
+        tehsil: 'Model Taluka',
+        district: 'Samplezilla',
+        landType: 'Unirrigated Agricultural',
+        registrationNumber: 'REG-SYN-5001',
+      }),
+      notes: 'Bilingual English+Hindi extract with tab-separated multi-label rows.',
+    },
+
+    // --- 12. Stamp-Paper Header Noise Pages : eval_51..eval_54 ---
+    {
+      id: 'eval_51',
+      ext: 'txt',
+      documentType: 'plain_text',
+      documentKind: 'land_record_extract',
+      layout: 'stamp_paper_noise',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'digital_text',
+      variant: 'tricky',
+      title: 'INDIA NON JUDICIAL E-STAMP EXTRACT',
+      subtitle: 'SYNTHETIC HEADER NOISE',
+      lines: [
+        'INDIA NON JUDICIAL',
+        'Government of Sample State',
+        'e-Stamp',
+        'Certificate No.: IN-XX000000000051A',
+        'Certificate Issued Date: 12-Jan-2026 10:30 AM',
+        'Unique Doc. Reference: SUBIN-SYN-0051',
+        'Stamp Duty Amount(Rs.): 15000 (Synthetic)',
+        'Account Reference: IMPACC-SYN-51',
+        'Please write or type below this line',
+        'Registration Time: 10:30',
+        'Owner Name: Demo Stamp Holder Fifty One',
+        'Survey Number: SYN-510/1    Khata Number: KH-5101',
+        'Total Area: 1.60 Hectares',
+        'Village: Stamppur',
+        'Tehsil: Demo Tehsil',
+        'District: Testnagar',
+        'Land Type: Agricultural',
+        'Registration Number: REG-SYN-5101',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'Demo Stamp Holder Fifty One',
+        surveyNumber: 'SYN-510/1',
+        khataNumber: 'KH-5101',
+        area: '1.60',
+        areaUnit: 'Hectare',
+        village: 'Stamppur',
+        tehsil: 'Demo Tehsil',
+        district: 'Testnagar',
+        landType: 'Agricultural',
+        registrationNumber: 'REG-SYN-5101',
+      }),
+      notes: 'English e-stamp certificate header clutter preceding a labeled extract (includes colon in Registration Time: 10:30).',
+    },
+    {
+      id: 'eval_52',
+      ext: 'png',
+      documentType: 'scanned_image',
+      documentKind: 'sale_deed',
+      layout: 'stamp_paper_noise',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'clean_scan',
+      variant: 'tricky',
+      title: 'INDIA NON JUDICIAL',
+      subtitle: 'e-Stamp — SYNTHETIC FIXTURE',
+      lines: [
+        'Government of Sample State',
+        'Certificate No.: IN-XX000000000052B',
+        'Stamp Duty Amount(Rs.): 25000 (Synthetic)',
+        'Unique Doc. Reference: SUBIN-SYN-0052',
+        'Please write or type below this line',
+        'ABSOLUTE SALE DEED',
+        'BY',
+        'Smt. RANI STAMP TWO D/o V. STAMP',
+        'hereinafter called the "SELLER"',
+        'IN FAVOUR OF',
+        'Sri. ARJUN BUYER TWO S/o K. BUYER',
+        'Survey Number: SYN-520/2',
+        'Total Area: 210.00 Sq. Meter',
+        'Village: Stampwadi',
+        'District: Mockpur',
+        'Registration Number: REG-SYN-5202',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'RANI STAMP TWO',
+        surveyNumber: 'SYN-520/2',
+        area: '210.00',
+        areaUnit: 'Sq. Meter',
+        village: 'Stampwadi',
+        district: 'Mockpur',
+        registrationNumber: 'REG-SYN-5202',
+      }),
+      ownerRelation: 'D/o V. STAMP',
+      buyerName: 'ARJUN BUYER TWO',
+      notes: 'Clean PNG scan of an English e-stamp sale deed with header noise above ABSOLUTE SALE DEED.',
+    },
+    {
+      id: 'eval_53',
+      ext: 'png',
+      documentType: 'scanned_image',
+      documentKind: 'sale_deed',
+      layout: 'stamp_paper_noise',
+      languageHint: 'eng',
+      script: 'latin',
+      quality: 'degraded_scan',
+      variant: 'tricky',
+      title: 'INDIA NON JUDICIAL',
+      subtitle: 'DEGRADED E-STAMP DEED — SYNTHETIC',
+      lines: [
+        'Government of Demo State',
+        'Certificate No.: IN-XX000000000053C',
+        'Stamp Duty Amount(Rs.): 32000 (Synthetic)',
+        'Please write or type below this line',
+        'ABSOLUTE SALE DEED',
+        'BY',
+        'Mr. KARTIK STAMP THREE S/o R. STAMP',
+        'hereinafter called the "SELLER"',
+        'IN FAVOUR OF',
+        'Ms. MEERA BUYER THREE D/o P. BUYER',
+        'Survey Number: SYN-530/4',
+        'Total Area: 1.25 Acres',
+        'Village: NoiseStamp',
+        'Tehsil: Model Taluka',
+        'District: Samplezilla',
+        'Registration Number: REG-SYN-5303',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'KARTIK STAMP THREE',
+        surveyNumber: 'SYN-530/4',
+        area: '1.25',
+        areaUnit: 'Acre',
+        village: 'NoiseStamp',
+        tehsil: 'Model Taluka',
+        district: 'Samplezilla',
+        registrationNumber: 'REG-SYN-5303',
+      }),
+      ownerRelation: 'S/o R. STAMP',
+      buyerName: 'MEERA BUYER THREE',
+      degradation: {
+        skewDeg: -1.9,
+        blurSigma: 0.7,
+        brightness: 0.94,
+        saturation: 0.8,
+        scale: 0.82,
+        noiseSpeckles: 190,
+        bgHex: '#E5DBC3',
+        inkHex: '#3D382F',
+      },
+      notes: 'Degraded PNG scan combining e-stamp header noise and an English narrative sale deed.',
+    },
+    {
+      id: 'eval_54',
+      ext: 'png',
+      documentType: 'scanned_image',
+      documentKind: 'land_record_extract',
+      layout: 'stamp_paper_noise',
+      languageHint: 'hin',
+      script: 'devanagari',
+      quality: 'degraded_scan',
+      variant: 'tricky',
+      title: 'भारतीय गैर न्यायिक ई-स्टाम्प',
+      subtitle: 'कृत्रिम स्टाम्प पेपर परीक्षण — वास्तविक नहीं',
+      lines: [
+        'राज्य सरकार: नमूना राज्य',
+        'प्रमाण पत्र क्रमांक: IN-XX000000000054D',
+        'स्टाम्प शुल्क राशि: २०००० रुपये (कृत्रिम)',
+        'कृपया इस रेखा के नीचे लिखें',
+        'भूमि स्वामी का नाम: स्टाम्प धारक चौवन',
+        'सर्वे क्रमांक: ५४०/१    खाता संख्या: ५४०१',
+        'कुल क्षेत्रफल: २.०० हेक्टेयर',
+        'ग्राम: स्टाम्पग्राम',
+        'तहसील: परीक्षण तहसील',
+        'जिला: नमूनानगर',
+        'भूमि का प्रकार: कृषि',
+        'पंजीकरण संख्या: निब-5404',
+      ],
+      groundTruth: emptyFields({
+        ownerName: 'स्टाम्प धारक चौवन',
+        surveyNumber: '540/1',
+        khataNumber: '5401',
+        area: '2.00',
+        areaUnit: 'Hectare',
+        village: 'स्टाम्पग्राम',
+        tehsil: 'परीक्षण तहसील',
+        district: 'नमूनानगर',
+        landType: 'Agricultural',
+        registrationNumber: 'निब-5404',
+      }),
+      degradation: {
+        skewDeg: 1.5,
+        blurSigma: 0.75,
+        brightness: 0.94,
+        saturation: 0.8,
+        scale: 0.82,
+        noiseSpeckles: 160,
+        bgHex: '#E8DFC8',
+        inkHex: '#3B362E',
+      },
+      notes: 'Degraded Hindi PNG scan with non-judicial e-stamp header clutter above a multi-label extract.',
+    },
+  ];
+}
+
 async function main() {
   const rng = mulberry32(EVAL_SEED);
+  const extRng = mulberry32(EVAL_SEED + 1000);
   await fs.mkdir(DOCS_DIR, { recursive: true });
   await fs.mkdir(GT_DIR, { recursive: true });
+  await fs.mkdir(REF_DIR, { recursive: true });
 
-  const specs = buildSpecs();
+  const baseSpecs = buildSpecs();
+  const extendedSpecs = buildExtendedSpecs();
 
-  // Deterministic 2/3 eval, 1/3 holdout split assignment (fixed seed)
-  const indices = specs.map((_, i) => i);
-  for (let i = indices.length - 1; i > 0; i--) {
+  // Keep original 2/3 eval, 1/3 holdout split assignment for eval_01..eval_36
+  const baseIndices = baseSpecs.map((_, i) => i);
+  for (let i = baseIndices.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
-    [indices[i], indices[j]] = [indices[j], indices[i]];
+    [baseIndices[i], baseIndices[j]] = [baseIndices[j], baseIndices[i]];
   }
-  const holdoutSet = new Set(indices.slice(0, Math.floor(specs.length / 3)));
+  const baseHoldoutSet = new Set(baseIndices.slice(0, Math.floor(baseSpecs.length / 3)));
+
+  // Deterministic 2/3 eval, 1/3 holdout split for eval_37..eval_54 using independent PRNG
+  const extIndices = extendedSpecs.map((_, i) => i);
+  for (let i = extIndices.length - 1; i > 0; i--) {
+    const j = Math.floor(extRng() * (i + 1));
+    [extIndices[i], extIndices[j]] = [extIndices[j], extIndices[i]];
+  }
+  const extHoldoutSet = new Set(extIndices.slice(0, Math.floor(extendedSpecs.length / 3)));
+
+  const allItems: Array<{ spec: EvalDocSpec; split: 'eval' | 'holdout'; activeRng: () => number }> = [
+    ...baseSpecs.map((spec, i) => ({
+      spec,
+      split: (baseHoldoutSet.has(i) ? 'holdout' : 'eval') as 'eval' | 'holdout',
+      activeRng: rng,
+    })),
+    ...extendedSpecs.map((spec, i) => ({
+      spec,
+      split: (extHoldoutSet.has(i) ? 'holdout' : 'eval') as 'eval' | 'holdout',
+      activeRng: extRng,
+    })),
+  ];
 
   const manifestEntries = [];
-  for (let i = 0; i < specs.length; i++) {
-    const spec = specs[i];
+  for (const { spec, split, activeRng } of allItems) {
     const docFilename = `${spec.id}.${spec.ext}`;
+    const refFilename = `${spec.id}.txt`;
     const docPath = path.join(DOCS_DIR, docFilename);
     const gtPath = path.join(GT_DIR, `${spec.id}.json`);
-    const split = holdoutSet.has(i) ? 'holdout' : 'eval';
+    const refPath = path.join(REF_DIR, refFilename);
+    const documentKind: DocumentKindHint =
+      spec.documentKind ?? (spec.id === 'eval_03' ? 'sale_deed' : 'land_record_extract');
+    const layout: EvalLayout = spec.layout ?? 'standard_extract';
+
+    const referenceText =
+      spec.ext === 'txt'
+        ? spec.lines.join('\n')
+        : [spec.title, spec.subtitle, ...spec.lines].join('\n');
+
+    await fs.writeFile(refPath, `${referenceText}\n`, 'utf-8');
 
     if (spec.ext === 'txt') {
       await fs.writeFile(docPath, `${spec.lines.join('\n')}\n`, 'utf-8');
     } else {
-      const pngBuffer = await renderScanPng(spec, rng);
+      const pngBuffer = await renderScanPng(spec, activeRng);
       await fs.writeFile(docPath, pngBuffer);
     }
 
-    const gtPayload = {
+    const gtPayload: Record<string, unknown> = {
       id: spec.id,
       documentFile: `docs/${docFilename}`,
+      referenceTextFile: `reference-text/${refFilename}`,
       documentType: spec.documentType,
+      documentKind,
+      layout,
       languageHint: spec.languageHint,
       script: spec.script,
       quality: spec.quality,
@@ -1432,13 +2259,18 @@ async function main() {
       notes: spec.notes,
       fields: spec.groundTruth,
     };
+    if (spec.buyerName !== undefined) gtPayload.buyerName = spec.buyerName;
+    if (spec.ownerRelation !== undefined) gtPayload.ownerRelation = spec.ownerRelation;
 
     await fs.writeFile(gtPath, `${JSON.stringify(gtPayload, null, 2)}\n`, 'utf-8');
     manifestEntries.push({
       id: spec.id,
       documentFile: `docs/${docFilename}`,
       groundTruthFile: `ground-truth/${spec.id}.json`,
+      referenceTextFile: `reference-text/${refFilename}`,
       documentType: spec.documentType,
+      documentKind,
+      layout,
       languageHint: spec.languageHint,
       script: spec.script,
       quality: spec.quality,
@@ -1452,7 +2284,7 @@ async function main() {
     path.join(EVAL_ROOT, 'manifest.json'),
     `${JSON.stringify(
       {
-        version: '1.0.0',
+        version: '1.1.0',
         seed: EVAL_SEED,
         syntheticOnly: true,
         totalDocuments: manifestEntries.length,

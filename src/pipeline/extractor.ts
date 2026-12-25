@@ -1,8 +1,11 @@
 import {
   LAND_FIELD_ORDER,
+  type DocumentKindHint,
   type ExtractedFieldDTO,
   type LandFieldName,
 } from '../types/bhoomi.ts';
+import type { LlmExtractionResult } from './llmExtractor.ts';
+import { maskSensitiveIds, stripSensitiveIds } from './piiRedaction.ts';
 
 const DEVANAGARI_DIGITS: Record<string, string> = {
   '०': '0',
@@ -44,114 +47,295 @@ const LAND_TYPE_NORMALIZATION: Array<{ pattern: RegExp; canonical: string }> = [
   { pattern: /grazing|pasture|चरागाह/i, canonical: 'Grazing / Pasture' },
 ];
 
+interface FieldLabelDefinition {
+  field: LandFieldName;
+  method: string;
+  labelPatterns: string[];
+}
+
+/**
+ * Single canonical list of all known English, Hindi, and Marathi field labels.
+ * Used both to capture field values and to cut values before the next label on the same line.
+ */
+const FIELD_LABEL_DEFS: FieldLabelDefinition[] = [
+  {
+    field: 'ownerName',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `name\\s*of\\s*(?:the\\s*)?(?:owner|holder|pattadar)`,
+      `owner(?:'s)?\\s*name`,
+      `land\\s*owner`,
+      `khatedar(?:\\s*name)?`,
+      `bhumidhar(?:\\s*name)?`,
+      `holder(?:'s)?\\s*name`,
+      `भूमि\\s*स्वामी(?:\\s*का\\s*नाम)?`,
+      `खातेदार(?:\\s*का\\s*नाम)?`,
+      `काश्तकार(?:\\s*का\\s*नाम)?`,
+      `मालिक(?:\\s*का\\s*नाम)?`,
+      `स्वामी\\s*का\\s*नाम`,
+    ],
+  },
+  {
+    field: 'surveyNumber',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `s\\.?\\s*no\\.?\\s*\\/?\\s*survey`,
+      `survey\\s*(?:no\\.?|number|num|#)`,
+      `gat\\s*(?:no\\.?|number)`,
+      `सर्वे\\s*(?:क्रमांक|संख्या|नं\\.?|नंबर)`,
+      `गट\\s*(?:क्रमांक|संख्या|नं\\.?)`,
+    ],
+  },
+  {
+    field: 'khasraNumber',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `khasra\\s*(?:no\\.?|number|num|#)`,
+      `plot\\s*(?:no\\.?|number)`,
+      `खसरा\\s*(?:संख्या|क्रमांक|नं\\.?|नंबर)`,
+      `गाटा\\s*(?:संख्या|नं\\.?)`,
+    ],
+  },
+  {
+    field: 'khataNumber',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `khata(?:uni)?\\s*(?:no\\.?|number|num|#)`,
+      `khewat\\s*(?:no\\.?|number)`,
+      `jamabandi\\s*(?:no\\.?|number)`,
+      `account\\s*(?:no\\.?|number)`,
+      `खाता\\s*(?:संख्या|क्रमांक|नं\\.?|नंबर)`,
+      `खतौनी\\s*(?:संख्या|नं\\.?)`,
+      `जमाबंदी\\s*(?:संख्या|नं\\.?)`,
+    ],
+  },
+  {
+    field: 'area',
+    method: 'bilingual_numeric_pattern',
+    labelPatterns: [
+      `total\\s*(?:plot\\s*)?area`,
+      `plot\\s*area`,
+      `land\\s*area`,
+      `area`,
+      `extent`,
+      `कुल\\s*क्षेत्रफल`,
+      `क्षेत्रफल`,
+      `रकबा`,
+    ],
+  },
+  {
+    field: 'areaUnit',
+    method: 'unit_label_pattern',
+    labelPatterns: [
+      `measurement\\s*unit`,
+      `area\\s*unit`,
+      `unit`,
+      `माप\\s*इकाई`,
+      `इकाई`,
+    ],
+  },
+  {
+    field: 'village',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `village(?:\\s*name)?`,
+      `gram(?:\\s*panchayat)?`,
+      `mauza`,
+      `mouza`,
+      `ग्राम(?:\\s*का\\s*नाम)?`,
+      `मौजा`,
+      `गांव`,
+      `गाँव`,
+    ],
+  },
+  {
+    field: 'tehsil',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `sub[\\-\\s]?division`,
+      `tehsil`,
+      `tahsil`,
+      `taluka`,
+      `taluk`,
+      `block`,
+      `तहसील`,
+      `तालुका`,
+      `प्रखंड`,
+      `अनुमंडल`,
+    ],
+  },
+  {
+    field: 'district',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `district`,
+      `dist\\.?`,
+      `janpad`,
+      `जिला`,
+      `जनपद`,
+      `ज़िला`,
+    ],
+  },
+  {
+    field: 'landType',
+    method: 'bilingual_classification_pattern',
+    labelPatterns: [
+      `land\\s*(?:type|class(?:ification)?|category|use)`,
+      `classification`,
+      `भूमि\\s*(?:का\\s*)?(?:प्रकार|श्रेणी|किस्म)`,
+      `जमीन\\s*का\\s*प्रकार`,
+      `किस्म\\s*जमीन`,
+    ],
+  },
+  {
+    field: 'ownershipDetails',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `ownership\\s*(?:details?|type|status|rights?|nature)`,
+      `encumbrance(?:s|\\s*(?:details?|status|remarks?))?`,
+      `tenure(?:\\s*type)?`,
+      `rights?\\s*type`,
+      `स्वामित्व\\s*(?:विवरण|प्रकार|स्थिति)`,
+      `भार\\s*(?:विवरण|स्थिति)?`,
+      `बोजा`,
+      `भूमि\\s*अधिकार`,
+      `हकदारी`,
+    ],
+  },
+  {
+    field: 'mutationNumber',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `dakhil\\s*kharij\\s*(?:no\\.?|number)?`,
+      `mutation\\s*(?:no\\.?|number|id|#)`,
+      `ferfar\\s*(?:no\\.?|number)?`,
+      `नामांतरण\\s*(?:संख्या|क्रमांक|नं\\.?)`,
+      `दाखिल\\s*खारिज\\s*(?:संख्या|नं\\.?)`,
+      `फेरफार\\s*(?:क्र\\.?|संख्या)`,
+    ],
+  },
+  {
+    field: 'registrationNumber',
+    method: 'bilingual_label_pattern',
+    labelPatterns: [
+      `registration\\s*(?:no\\.?|number|id|#)`,
+      `reg\\.?\\s*(?:no\\.?|number)`,
+      `deed\\s*(?:no\\.?|number)`,
+      `document\\s*(?:no\\.?|number)`,
+      `पंजीकरण\\s*(?:संख्या|क्रमांक|नं\\.?)`,
+      `निबंधन\\s*(?:संख्या|नं\\.?)`,
+      `रजिस्ट्री\\s*(?:संख्या|नं\\.?)`,
+    ],
+  },
+];
+
+// Additional party and sensitive-ID labels so extracted values never run into them
+const EXTRA_KNOWN_LABEL_PATTERNS: string[] = [
+  `seller`,
+  `vendor`,
+  `buyer`,
+  `purchaser`,
+  `vendee`,
+  `aadha?ar(?:\\s*(?:no\\.?|number|card|id))?`,
+  `uidai`,
+  `आधार(?:\\s*(?:संख्या|नं\\.?))?`,
+  `pan(?:\\s*(?:no\\.?|number|card|id))?`,
+  `पैन(?:\\s*(?:संख्या|नं\\.?))?`,
+];
+
+const ALL_KNOWN_LABEL_PATTERNS: string[] = [
+  ...FIELD_LABEL_DEFS.flatMap((def) => def.labelPatterns),
+  ...EXTRA_KNOWN_LABEL_PATTERNS,
+].sort((a, b) => b.length - a.length);
+
+const ALL_KNOWN_LABELS_ALT = ALL_KNOWN_LABEL_PATTERNS.join('|');
+
+// Boundary matching any known label on the same line:
+// - 3+ spaces or a tab followed by a known label (with or without trailing separator)
+// - 2+ spaces or `,`/`;` followed by a known label and `:`/`-`/`–`/`—`/`=`
+// - single+ whitespace followed by a known label and `:`/`=`
+const NEXT_LABEL_BOUNDARY_RE = new RegExp(
+  `(?:(?: {3,}|\\t+)(?:${ALL_KNOWN_LABELS_ALT})(?:\\s*[:\\-–—=]|(?=\\s|$))|` +
+    `(?: {2,}|[,;]\\s*)(?:${ALL_KNOWN_LABELS_ALT})\\s*[:\\-–—=]|` +
+    `\\s+(?:${ALL_KNOWN_LABELS_ALT})\\s*[:=])`,
+  'i',
+);
+
 interface FieldPatternRule {
   field: LandFieldName;
   patterns: RegExp[];
   method: string;
 }
 
-const FIELD_RULES: FieldPatternRule[] = [
-  {
-    field: 'ownerName',
-    method: 'bilingual_label_pattern',
-    patterns: [
-      /(?:owner(?:'s)?\s*name|land\s*owner|khatedar(?:\s*name)?|bhumidhar(?:\s*name)?|holder(?:'s)?\s*name|name\s*of\s*(?:the\s*)?(?:owner|holder|pattadar)|भूमि\s*स्वामी(?:\s*का\s*नाम)?|खातेदार(?:\s*का\s*नाम)?|काश्तकार(?:\s*का\s*नाम)?|मालिक(?:\s*का\s*नाम)?|स्वामी\s*का\s*नाम)\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'surveyNumber',
-    method: 'bilingual_label_pattern',
-    patterns: [
-      /(?:survey\s*(?:no\.?|number|num|#)|gat\s*(?:no\.?|number)|s\.?\s*no\.?\s*\/?\s*survey|सर्वे\s*(?:क्रमांक|संख्या|नं\.?|नंबर)|गट\s*(?:क्रमांक|संख्या|नं\.?))\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'khasraNumber',
-    method: 'bilingual_label_pattern',
-    patterns: [
-      /(?:khasra\s*(?:no\.?|number|num|#)|plot\s*(?:no\.?|number)|खसरा\s*(?:संख्या|क्रमांक|नं\.?|नंबर)|गाटा\s*(?:संख्या|नं\.?))\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'khataNumber',
-    method: 'bilingual_label_pattern',
-    patterns: [
-      /(?:khata(?:uni)?\s*(?:no\.?|number|num|#)|khewat\s*(?:no\.?|number)|jamabandi\s*(?:no\.?|number)|account\s*(?:no\.?|number)|खाता\s*(?:संख्या|क्रमांक|नं\.?|नंबर)|खतौनी\s*(?:संख्या|नं\.?)|जमाबंदी\s*(?:संख्या|नं\.?))\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'area',
-    method: 'bilingual_numeric_pattern',
-    patterns: [
-      /(?:total\s*(?:plot\s*)?area|plot\s*area|land\s*area|area|extent|क्षेत्रफल|रकबा|कुल\s*क्षेत्रफल)\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'areaUnit',
-    method: 'unit_label_pattern',
-    patterns: [
-      /(?:area\s*unit|measurement\s*unit|unit|इकाई|माप\s*इकाई)\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'village',
-    method: 'bilingual_label_pattern',
-    patterns: [
-      /(?:village(?:\s*name)?|mauza|mouza|gram(?:\s*panchayat)?|ग्राम(?:\s*का\s*नाम)?|मौजा|गांव|गाँव)\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'tehsil',
-    method: 'bilingual_label_pattern',
-    patterns: [
-      /(?:tehsil|tahsil|taluka|taluk|sub[\-\s]?division|block|तहसील|तालुका|प्रखंड|अनुमंडल)\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'district',
-    method: 'bilingual_label_pattern',
-    patterns: [/(?:district|dist\.?|janpad|जिला|जनपद|ज़िला)\s*[:\-–—=]+\s*(.+)/i],
-  },
-  {
-    field: 'landType',
-    method: 'bilingual_classification_pattern',
-    patterns: [
-      /(?:land\s*(?:type|class(?:ification)?|category|use)|classification|भूमि\s*(?:का\s*)?(?:प्रकार|श्रेणी|किस्म)|जमीन\s*का\s*प्रकार|किस्म\s*जमीन)\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'ownershipDetails',
-    method: 'bilingual_label_pattern',
-    patterns: [
-      /(?:ownership\s*(?:details?|type|status|rights?|nature)|tenure(?:\s*type)?|rights?\s*type|स्वामित्व\s*(?:विवरण|प्रकार|स्थिति)|भूमि\s*अधिकार|हकदारी)\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'mutationNumber',
-    method: 'bilingual_label_pattern',
-    patterns: [
-      /(?:mutation\s*(?:no\.?|number|id|#)|dakhil\s*kharij\s*(?:no\.?|number)?|ferfar\s*(?:no\.?|number)?|नामांतरण\s*(?:संख्या|क्रमांक|नं\.?)|दाखिल\s*खारिज\s*(?:संख्या|नं\.?)|फेरफार\s*(?:क्र\.?|संख्या))\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-  {
-    field: 'registrationNumber',
-    method: 'bilingual_label_pattern',
-    patterns: [
-      /(?:registration\s*(?:no\.?|number|id|#)|reg\.?\s*(?:no\.?|number)|deed\s*(?:no\.?|number)|document\s*(?:no\.?|number)|पंजीकरण\s*(?:संख्या|क्रमांक|नं\.?)|निबंधन\s*(?:संख्या|नं\.?)|रजिस्ट्री\s*(?:संख्या|नं\.?))\s*[:\-–—=]+\s*(.+)/i,
-    ],
-  },
-];
+const FIELD_RULES: FieldPatternRule[] = FIELD_LABEL_DEFS.map((def) => ({
+  field: def.field,
+  method: def.method,
+  patterns: [
+    new RegExp(
+      `(?<=^|[\\s,;|(])(?:${def.labelPatterns.join('|')})\\s*[:\\-–—=]+\\s*(.+)`,
+      'i',
+    ),
+  ],
+}));
 
 const PLACEHOLDER_MISSING = /^(?:n\/?a|na|none|nil|null|-+|_+|\?+|not\s*available|unknown|उपलब्ध\s*नहीं|लागू\s*नहीं)$/i;
 
-function cleanCapturedValue(raw: string): string {
-  // Trim trailing pipe/separator segments that belong to another column on the same line
-  let cleaned = raw.trim();
-  // If line has multi-column separator `|` or double tab, keep first segment
-  cleaned = cleaned.split(/\s*\|\s*|\t{2,}/)[0].trim();
-  // Trim trailing punctuation like stray commas/semicolons
-  cleaned = cleaned.replace(/[;,]+$/, '').trim();
+export function cleanCapturedValue(raw: string): string {
+  // Trim trailing pipe/double-tab segments that belong to another column on the same line
+  let cleaned = raw.split(/\s*\|\s*|\t{2,}/)[0] ?? '';
+  // Cut at the next known label on the same line (including 3+ spaces or tab before a known label)
+  const boundaryMatch = cleaned.match(NEXT_LABEL_BOUNDARY_RE);
+  if (boundaryMatch && boundaryMatch.index !== undefined) {
+    cleaned = cleaned.slice(0, boundaryMatch.index);
+  }
+  // Never keep Aadhaar/PAN numbers inside extracted field values
+  cleaned = stripSensitiveIds(cleaned) ?? '';
+  // Collapse internal whitespace to single spaces
+  cleaned = cleaned.replace(/\s+/g, ' ').trim();
+  // Trim surrounding stray punctuation while preserving internal colons/slashes/decimals
+  cleaned = cleaned.replace(/^[\s,;:.\-–—]+|[\s,;:–—-]+$/g, '').trim();
   return cleaned;
+}
+
+const ENGLISH_HONORIFIC_PREFIX_RE = /^(?:(?:Smt|Sri|Shri|Mr|Mrs|Ms|Dr|M\/s)\.?\s+)+/i;
+const ENGLISH_RELATION_START_RE =
+  /\b(?:S\/[Oo]|D\/[Oo]|W\/[Oo]|C\/[Oo]|son\s+of|daughter\s+of|wife\s+of|care\s+of)\b/i;
+
+/**
+ * Strips leading English honorifics (Smt, Sri, Shri, Mr, Mrs, Ms, Dr, M/s) and
+ * splits trailing relation clauses (S/o, D/o, W/o, C/o, son/daughter/wife/care of)
+ * into a separate relation string. Non-English relation forms (e.g. Hindi पुत्र) are preserved.
+ */
+export function splitHonorificAndRelation(raw: string): {
+  name: string;
+  relation: string | null;
+} {
+  const sanitized = (stripSensitiveIds(raw) ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,;:.\-–—]+|[\s,;:–—-]+$/g, '')
+    .trim();
+  if (!sanitized) return { name: '', relation: null };
+
+  const withoutHonorific = sanitized.replace(ENGLISH_HONORIFIC_PREFIX_RE, '').trim();
+  const relMatch = withoutHonorific.match(ENGLISH_RELATION_START_RE);
+  if (relMatch && relMatch.index !== undefined && relMatch.index > 0) {
+    const cleanName = withoutHonorific
+      .slice(0, relMatch.index)
+      .replace(/[\s,;:.\-–—]+$/, '')
+      .trim();
+    const cleanRelation = withoutHonorific
+      .slice(relMatch.index)
+      .replace(/[\s,;:–—-]+$/, '')
+      .trim();
+    if (cleanName.length >= 2) {
+      return {
+        name: cleanName,
+        relation: cleanRelation.length > 0 ? cleanRelation : null,
+      };
+    }
+  }
+
+  return { name: withoutHonorific, relation: null };
 }
 
 function detectAreaUnit(text: string): string | null {
@@ -174,10 +358,16 @@ function normalizeLandType(raw: string): string {
 
 export interface ExtractionSummary {
   fields: ExtractedFieldDTO[];
+  ownerRelation: string | null;
   buyerName: string | null;
   buyerField: ExtractedFieldDTO | null;
+  usedLlm?: boolean;
+  llmModel?: string | null;
+  llmFallbackReason?: string | null;
+  llmGroundingRejectedCount?: number;
   structured: {
     ownerName: string | null;
+    ownerRelation: string | null;
     buyerName: string | null;
     surveyNumber: string | null;
     khasraNumber: string | null;
@@ -196,76 +386,89 @@ export interface ExtractionSummary {
 }
 
 const ENGLISH_DEED_SIGNAL_RE =
-  /\b(?:absolute\s+sale\s+deed|sale\s+deed|conveyance\s+deed|hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?(?:seller|vendor|buyer|purchaser|vendee|executant|claimant|transferor|transferee)|in\s+favou?r\s+of|seller|vendor|purchaser|buyer)\b/i;
+  /\b(?:absolute\s+sale\s+deed|sale\s+deed|conveyance\s+deed|hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?["'“”]?(?:seller|vendor|buyer|purchaser|vendee|executant|claimant|transferor|transferee)["'“”]?|in\s+favou?r\s+of|seller|vendor|purchaser|buyer|vendee)\b/i;
 
 const HONORIFIC_PARTY_RE =
-  /((?:Smt\.?|Sri\.?|Shri\.?|Mr\.?|Mrs\.?|Ms\.?|M\/s\.?)\s+[A-Z][A-Za-z.' ]{1,65}?(?:\s+(?:S\/[Oo]|D\/[Oo]|W\/[Oo]|C\/[Oo]|son\s+of|daughter\s+of|wife\s+of)\s+[A-Za-z.' ]{2,65}?){0,3})(?=\s*(?:,|;|\.|aged\b|age\b|adult\b|R\/[Oo]\b|residing\b|resident\b|hereinafter\b|in\s+favou?r\b|occupation\b|pan\b|aadhaar\b|hereby\b|and\b\s+(?:Smt|Sri|Shri|Mr|Mrs|Ms|M\/s)\b|$))/gi;
+  /((?:Smt|Sri|Shri|Mr|Mrs|Ms|Dr|M\/s)\.?\s+[A-Za-z][A-Za-z'./ ]{1,120}?)(?=\s*(?:,|;|\baged?\b|\badult\b|\bR\/[Oo]\b|\bresiding\b|\bresident\b|\bhereinafter\b|\bin\s+favou?r\b|\boccupation\b|\bpan\b|\baadh?aa?r\b|\buidai\b|\bhereby\b|\band\s+(?:Smt|Sri|Shri|Mr|Mrs|Ms|Dr|M\/s)\b|(?<=[A-Za-z]{2})\.(?=\s+(?:the|this|that|schedule|hereinafter|in|aged|age|occupation|residing|resident|r\/o|pan|aadha?ar|hereby)\b|\s*$)|$))/gi;
 
-const PARTY_RELATION_RE = /\b(?:S\/[Oo]|D\/[Oo]|W\/[Oo]|C\/[Oo]|son\s+of|daughter\s+of|wife\s+of)\b/i;
+const PARTY_RELATION_RE =
+  /\b(?:S\/[Oo]|D\/[Oo]|W\/[Oo]|C\/[Oo]|son\s+of|daughter\s+of|wife\s+of|care\s+of)\b/i;
 
-const STOP_ADDR_VALUE_RE =
-  /\s*(?:,|;|\b(?:taluka|taluk|tal\.?|tehsil|tahsil|mandal|block|district|dist\.?|hobli|post|p\.?o\.?|p\.?s\.?|pin(?:\s*code)?|state|hereinafter|called|referred|aged|age|adult|in\s+favou?r|karnataka|maharashtra|rajasthan|madhya\s+pradesh|uttar\s+pradesh|tamil\s+nadu|telangana|andhra\s+pradesh|gujarat|kerala|bihar|west\s+bengal|punjab|haryana|odisha|india)\b|\d{6}|$)/i;
-
-const BAD_LOCATION_TOKENS =
-  /^(?:the|and|of|at|in|to|for|called|seller|vendor|buyer|purchaser|schedule|property|road|street|house|flat|plot|door|no|number|residing|resident|aged|years|hereinafter|above|said|aforesaid|situated|lying|being|measuring|bounded|east|west|north|south)$/i;
+interface ParsedPartyCandidate {
+  value: string;
+  relation: string | null;
+  snippet: string;
+}
 
 function cleanPartyName(raw: string): string {
-  return raw
+  return (stripSensitiveIds(raw) ?? '')
     .replace(/\s+/g, ' ')
-    .replace(/[,;:\-]+$/, '')
+    .replace(/[,;:\-–—]+$/, '')
     .trim();
 }
 
 function findEnglishPartyCandidate(
   segment: string,
   requireRelationIfNoRole: boolean,
-): { value: string; snippet: string } | null {
+): ParsedPartyCandidate | null {
   const normalized = segment.replace(/\s+/g, ' ').trim();
   if (!normalized) return null;
 
   HONORIFIC_PARTY_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = HONORIFIC_PARTY_RE.exec(normalized)) !== null) {
-    const candidate = cleanPartyName(match[1]);
-    if (candidate.length < 4) continue;
-    // Strip trailing single word like "Late" if regex stopped early
-    if (requireRelationIfNoRole && !PARTY_RELATION_RE.test(candidate) && !/^M\/s\.?\s+/i.test(candidate)) {
+    const rawCandidate = cleanPartyName(match[1]);
+    if (rawCandidate.length < 4) continue;
+    if (
+      requireRelationIfNoRole &&
+      !PARTY_RELATION_RE.test(rawCandidate) &&
+      !/^M\/s\.?\s+/i.test(rawCandidate)
+    ) {
       continue;
     }
+    const { name, relation } = splitHonorificAndRelation(rawCandidate);
+    if (name.length < 2) continue;
+    const rawSnippet = normalized
+      .slice(
+        Math.max(0, match.index - 12),
+        Math.min(normalized.length, match.index + rawCandidate.length + 32),
+      )
+      .trim()
+      .slice(0, 180);
     return {
-      value: candidate,
-      snippet: normalized.slice(Math.max(0, match.index - 12), Math.min(normalized.length, match.index + candidate.length + 32)).trim().slice(0, 180),
+      value: name,
+      relation,
+      snippet: maskSensitiveIds(rawSnippet),
     };
   }
   return null;
 }
 
-function extractEnglishDeedParties(rawText: string): {
-  seller: { value: string; snippet: string } | null;
-  buyer: { value: string; snippet: string } | null;
-  deedType: string | null;
+function extractEnglishDeedParties(
+  rawText: string,
+  isSaleDeedHint: boolean,
+): {
+  seller: ParsedPartyCandidate | null;
+  buyer: ParsedPartyCandidate | null;
 } {
   const collapsed = rawText.replace(/\r\n/g, '\n').replace(/[ \t]+/g, ' ');
-  if (!ENGLISH_DEED_SIGNAL_RE.test(collapsed)) {
-    return { seller: null, buyer: null, deedType: null };
+  if (!isSaleDeedHint && !ENGLISH_DEED_SIGNAL_RE.test(collapsed)) {
+    return { seller: null, buyer: null };
   }
-
-  const deedTypeMatch = collapsed.match(/\b(absolute\s+sale\s+deed|sale\s+deed|deed\s+of\s+absolute\s+sale|conveyance\s+deed)\b/i);
-  const deedType = deedTypeMatch ? deedTypeMatch[1].replace(/\s+/g, ' ').trim() : null;
 
   const flat = collapsed.replace(/\n+/g, ' ');
   const favourSplit = flat.split(/\bin\s+favou?r\s+of\b/i);
 
-  let seller: { value: string; snippet: string } | null = null;
-  let buyer: { value: string; snippet: string } | null = null;
+  let seller: ParsedPartyCandidate | null = null;
+  let buyer: ParsedPartyCandidate | null = null;
 
   if (favourSplit.length >= 2) {
     const beforeFavour = favourSplit[0];
     const afterFavour = favourSplit.slice(1).join(' in favour of ');
 
-    // Prefer a clause explicitly labelled SELLER/VENDOR before "in favour of"
+    // Prefer a clause explicitly labelled SELLER/VENDOR before "in favour of" (allows dots in initials and quotes around "SELLER")
     const sellerClauseMatch = beforeFavour.match(
-      /([^.;]{0,240}?hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?(?:seller|vendor|executant|transferor|first\s+party))/i,
+      /([\s\S]{0,420}?hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?["'“”]?(?:seller|vendor|executant|transferor|first\s+party)["'“”]?)/i,
     );
     if (sellerClauseMatch) {
       seller = findEnglishPartyCandidate(sellerClauseMatch[1], false);
@@ -275,14 +478,15 @@ function extractEnglishDeedParties(rawText: string): {
     }
 
     // Prefer a party right after "in favour of"
-    const buyerAnchor = afterFavour.slice(0, 320);
-    buyer = findEnglishPartyCandidate(buyerAnchor, true) ?? findEnglishPartyCandidate(buyerAnchor, false);
+    const buyerAnchor = afterFavour.slice(0, 360);
+    buyer =
+      findEnglishPartyCandidate(buyerAnchor, true) ?? findEnglishPartyCandidate(buyerAnchor, false);
   }
 
   // Fallback role-anchored patterns when "in favour of" is missing or reordered
   if (!seller) {
     const sellerRoleMatch = flat.match(
-      /((?:Smt\.?|Sri\.?|Shri\.?|Mr\.?|Mrs\.?|Ms\.?|M\/s\.?)[^.;]{3,220}?)hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?(?:seller|vendor|executant|transferor|first\s+party)/i,
+      /((?:Smt|Sri|Shri|Mr|Mrs|Ms|Dr|M\/s)\.?[\s\S]{3,320}?)hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?["'“”]?(?:seller|vendor|executant|transferor|first\s+party)["'“”]?/i,
     );
     if (sellerRoleMatch) {
       seller = findEnglishPartyCandidate(sellerRoleMatch[1], false);
@@ -290,29 +494,49 @@ function extractEnglishDeedParties(rawText: string): {
   }
   if (!buyer) {
     const buyerRoleMatch = flat.match(
-      /((?:Smt\.?|Sri\.?|Shri\.?|Mr\.?|Mrs\.?|Ms\.?|M\/s\.?)[^.;]{3,220}?)hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?(?:buyer|purchaser|vendee|claimant|transferee|second\s+party)/i,
+      /((?:Smt|Sri|Shri|Mr|Mrs|Ms|Dr|M\/s)\.?[\s\S]{3,320}?)hereinafter\s+(?:called|referred\s+to\s+as)\s+(?:the\s+)?["'“”]?(?:buyer|purchaser|vendee|claimant|transferee|second\s+party)["'“”]?/i,
     );
     if (buyerRoleMatch) {
       buyer = findEnglishPartyCandidate(buyerRoleMatch[1], false);
     }
   }
 
-  // Also check explicit "Seller:" / "Vendor:" / "Buyer:" / "Purchaser:" labels without requiring S/o
+  // Also check sections introduced by "PURCHASER" or "VENDEE"
+  if (!buyer) {
+    const purchaserBlock = flat.match(/\b(?:purchaser|vendee)\b\s*[:\-–—]?\s*([\s\S]{3,280})/i);
+    if (purchaserBlock) {
+      buyer =
+        findEnglishPartyCandidate(purchaserBlock[1], true) ??
+        findEnglishPartyCandidate(purchaserBlock[1], false);
+    }
+  }
+
+  // Also check explicit "Seller:" / "Vendor:" / "Buyer:" / "Purchaser:" / "Vendee:" labels
   if (!seller) {
-    const labelSeller = collapsed.match(/\b(?:seller|vendor)\s*[:\-–—]\s*([^\n,;]{3,120})/i);
+    const labelSeller = collapsed.match(/\b(?:seller|vendor)\s*[:\-–—]\s*([^\n,;]{3,140})/i);
     if (labelSeller && labelSeller[1] && !PLACEHOLDER_MISSING.test(labelSeller[1].trim())) {
       const cleaned = cleanPartyName(labelSeller[1]);
-      if (cleaned.length >= 3) {
-        seller = { value: cleaned, snippet: labelSeller[0].trim().slice(0, 180) };
+      const { name, relation } = splitHonorificAndRelation(cleaned);
+      if (name.length >= 2) {
+        seller = {
+          value: name,
+          relation,
+          snippet: maskSensitiveIds(labelSeller[0].trim().slice(0, 180)),
+        };
       }
     }
   }
   if (!buyer) {
-    const labelBuyer = collapsed.match(/\b(?:buyer|purchaser|vendee)\s*[:\-–—]\s*([^\n,;]{3,120})/i);
+    const labelBuyer = collapsed.match(/\b(?:buyer|purchaser|vendee)\s*[:\-–—]\s*([^\n,;]{3,140})/i);
     if (labelBuyer && labelBuyer[1] && !PLACEHOLDER_MISSING.test(labelBuyer[1].trim())) {
       const cleaned = cleanPartyName(labelBuyer[1]);
-      if (cleaned.length >= 3) {
-        buyer = { value: cleaned, snippet: labelBuyer[0].trim().slice(0, 180) };
+      const { name, relation } = splitHonorificAndRelation(cleaned);
+      if (name.length >= 2) {
+        buyer = {
+          value: name,
+          relation,
+          snippet: maskSensitiveIds(labelBuyer[0].trim().slice(0, 180)),
+        };
       }
     }
   }
@@ -322,126 +546,7 @@ function extractEnglishDeedParties(rawText: string): {
     buyer = null;
   }
 
-  return { seller, buyer, deedType };
-}
-
-function cleanLocationCandidate(raw: string): string | null {
-  let val = raw.replace(/\s+/g, ' ').trim();
-  const stopMatch = val.match(STOP_ADDR_VALUE_RE);
-  if (stopMatch && stopMatch.index !== undefined) {
-    val = val.slice(0, stopMatch.index).trim();
-  }
-  val = val.replace(/^[.:\-–—\s]+|[.:\-–—,\s]+$/g, '').trim();
-  if (val.length < 2 || val.length > 45) return null;
-  if (/^\d+$/.test(val)) return null;
-  if (PLACEHOLDER_MISSING.test(val) || BAD_LOCATION_TOKENS.test(val)) return null;
-  // Require at least one letter and avoid multi-clause sentence fragments
-  if (!/[A-Za-z]/.test(val) || val.split(/\s+/).length > 4) return null;
-  return val;
-}
-
-function collectLocationCandidatesFromSegment(segment: string): {
-  village: Array<{ value: string; snippet: string }>;
-  tehsil: Array<{ value: string; snippet: string }>;
-  district: Array<{ value: string; snippet: string }>;
-} {
-  const out = {
-    village: [] as Array<{ value: string; snippet: string }>,
-    tehsil: [] as Array<{ value: string; snippet: string }>,
-    district: [] as Array<{ value: string; snippet: string }>,
-  };
-
-  const normalized = segment.replace(/\s+/g, ' ').trim();
-  const addMatches = (
-    target: Array<{ value: string; snippet: string }>,
-    regex: RegExp,
-  ) => {
-    regex.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = regex.exec(normalized)) !== null) {
-      const cleaned = cleanLocationCandidate(m[1]);
-      if (cleaned) {
-        target.push({ value: cleaned, snippet: m[0].trim().slice(0, 180) });
-      }
-    }
-  };
-
-  addMatches(out.village, /\b(?:village|vill\.?|mauza|mouza|gram)\s+(?:of\s+)?([A-Za-z][A-Za-z .'-]{1,40})/gi);
-  addMatches(out.village, /\b([A-Za-z][A-Za-z'-]{2,30})\s+(?:village|mauza|mouza)\b/gi);
-  addMatches(out.tehsil, /\b(?:taluka|taluk|tal\.?|tehsil|tahsil|mandal|block)\s+(?:of\s+)?([A-Za-z][A-Za-z .'-]{1,40})/gi);
-  addMatches(out.tehsil, /\b([A-Za-z][A-Za-z'-]{2,30})\s+(?:taluka|taluk|tehsil|tahsil|mandal)\b/gi);
-  addMatches(out.district, /\b(?:district|dist\.?|dist)\s+(?:of\s+)?([A-Za-z][A-Za-z .'-]{1,45})/gi);
-  addMatches(out.district, /\b([A-Za-z][A-Za-z'-]{2,30}(?:\s+[A-Za-z'-]{2,20})?)\s+district\b/gi);
-
-  return out;
-}
-
-function pickUnambiguousCandidate(
-  candidates: Array<{ value: string; snippet: string }>,
-): { value: string; snippet: string } | null {
-  const unique = new Map<string, { value: string; snippet: string }>();
-  for (const c of candidates) {
-    const key = c.value.toLowerCase().replace(/\s+/g, ' ');
-    if (!unique.has(key)) {
-      unique.set(key, c);
-    }
-  }
-  return unique.size === 1 ? [...unique.values()][0] : null;
-}
-
-function extractEnglishAddressLocations(rawText: string): {
-  village: { value: string; snippet: string } | null;
-  tehsil: { value: string; snippet: string } | null;
-  district: { value: string; snippet: string } | null;
-} {
-  const normalized = rawText.replace(/\r\n/g, '\n');
-
-  // Prefer explicit property schedule section if present
-  const scheduleMatch = normalized.match(
-    /\b(?:schedule\s+of\s+(?:the\s+)?property|property\s+schedule|description\s+of\s+(?:the\s+)?property|schedule\s*[:\-–—]?)\b([\s\S]{10,1200})/i,
-  );
-  const scheduleCands = scheduleMatch
-    ? collectLocationCandidatesFromSegment(scheduleMatch[1])
-    : { village: [], tehsil: [], district: [] };
-
-  // Collect R/o, residing at, resident of address clauses across document
-  const roSegments: string[] = [];
-  const roRe =
-    /\b(?:R\/[Oo]|residing\s+at|resident\s+of)\s*[:\-–—]?\s*([^\n;]{4,220})/gi;
-  let m: RegExpExecArray | null;
-  while ((m = roRe.exec(normalized)) !== null) {
-    roSegments.push(
-      m[1].split(/\b(?:hereinafter|in\s+favou?r\s+of|aged\b|called\s+the\b)\b/i)[0],
-    );
-  }
-
-  const roCands = {
-    village: [] as Array<{ value: string; snippet: string }>,
-    tehsil: [] as Array<{ value: string; snippet: string }>,
-    district: [] as Array<{ value: string; snippet: string }>,
-  };
-  for (const seg of roSegments) {
-    const parsed = collectLocationCandidatesFromSegment(seg);
-    roCands.village.push(...parsed.village);
-    roCands.tehsil.push(...parsed.tehsil);
-    roCands.district.push(...parsed.district);
-  }
-
-  const resolveField = (
-    sched: Array<{ value: string; snippet: string }>,
-    ro: Array<{ value: string; snippet: string }>,
-  ): { value: string; snippet: string } | null => {
-    if (sched.length > 0) {
-      return pickUnambiguousCandidate(sched);
-    }
-    return pickUnambiguousCandidate(ro);
-  };
-
-  return {
-    village: resolveField(scheduleCands.village, roCands.village),
-    tehsil: resolveField(scheduleCands.tehsil, roCands.tehsil),
-    district: resolveField(scheduleCands.district, roCands.district),
-  };
+  return { seller, buyer };
 }
 
 /**
@@ -451,8 +556,10 @@ function extractEnglishAddressLocations(rawText: string): {
 export function extractLandRecordFields(
   rawText: string,
   ocrMeanConfidence: number,
+  options?: { documentKind?: DocumentKindHint },
 ): ExtractionSummary {
   const safeOcrConf = Math.max(0, Math.min(100, Number.isFinite(ocrMeanConfidence) ? ocrMeanConfidence : 0));
+  const isSaleDeedHint = options?.documentKind === 'sale_deed';
   const lines = rawText
     .replace(/\r\n/g, '\n')
     .split('\n')
@@ -460,6 +567,7 @@ export function extractLandRecordFields(
     .filter((line) => line.length > 0);
 
   const matchedMap = new Map<LandFieldName, ExtractedFieldDTO>();
+  let ownerRelation: string | null = null;
   let buyerField: ExtractedFieldDTO | null = null;
 
   // Pass 1: Line-by-line bilingual key-value extraction
@@ -490,6 +598,15 @@ export function extractLandRecordFields(
               rule.field === 'registrationNumber'
             ) {
               finalValue = normalizeDevanagariNumerals(rawCaptured);
+            } else if (rule.field === 'ownerName') {
+              const split = splitHonorificAndRelation(rawCaptured);
+              finalValue = split.name;
+              if (split.relation && !ownerRelation) {
+                ownerRelation = split.relation;
+              }
+              if (!finalValue) {
+                continue;
+              }
             } else if (rule.field === 'landType') {
               finalValue = normalizeLandType(rawCaptured);
             } else if (rule.field === 'areaUnit') {
@@ -508,7 +625,7 @@ export function extractLandRecordFields(
                     extractedValue: trailingUnit,
                     status: fieldConfidence >= 65 ? 'extracted' : 'uncertain',
                     confidence: fieldConfidence,
-                    sourceSnippet: segment.slice(0, 180),
+                    sourceSnippet: maskSensitiveIds(segment.slice(0, 180)),
                     extractionMethod: 'area_inline_unit_parser',
                   });
                 }
@@ -531,7 +648,7 @@ export function extractLandRecordFields(
               extractedValue: finalValue,
               status,
               confidence: fieldConfidence,
-              sourceSnippet: segment.slice(0, 180),
+              sourceSnippet: maskSensitiveIds(segment.slice(0, 180)),
               extractionMethod: rule.method,
             });
             found = true;
@@ -651,7 +768,8 @@ export function extractLandRecordFields(
   }
 
   // Pass 2b: Narrative English legal deed prose fallback (e.g., Absolute Sale Deed)
-  const engParties = extractEnglishDeedParties(rawText);
+  // Do NOT guess village, tehsil, or district from address text; leave them not_found unless explicitly labeled.
+  const engParties = extractEnglishDeedParties(rawText, isSaleDeedHint);
   if (!matchedMap.has('ownerName') && engParties.seller) {
     matchedMap.set('ownerName', {
       fieldName: 'ownerName',
@@ -661,6 +779,9 @@ export function extractLandRecordFields(
       sourceSnippet: engParties.seller.snippet,
       extractionMethod: 'english_legal_prose_parser',
     });
+    if (!ownerRelation && engParties.seller.relation) {
+      ownerRelation = engParties.seller.relation;
+    }
   }
   if (!buyerField && engParties.buyer) {
     buyerField = {
@@ -671,50 +792,6 @@ export function extractLandRecordFields(
       sourceSnippet: engParties.buyer.snippet,
       extractionMethod: 'english_legal_prose_parser',
     };
-  }
-  if (!matchedMap.has('ownershipDetails') && engParties.deedType) {
-    matchedMap.set('ownershipDetails', {
-      fieldName: 'ownershipDetails',
-      extractedValue: engParties.deedType,
-      status: proseStatus,
-      confidence: proseConf,
-      sourceSnippet: engParties.deedType.slice(0, 180),
-      extractionMethod: 'english_legal_prose_parser',
-    });
-  }
-
-  if (!matchedMap.has('village') || !matchedMap.has('tehsil') || !matchedMap.has('district')) {
-    const addr = extractEnglishAddressLocations(rawText);
-    if (!matchedMap.has('village') && addr.village) {
-      matchedMap.set('village', {
-        fieldName: 'village',
-        extractedValue: addr.village.value,
-        status: proseStatus,
-        confidence: proseConf,
-        sourceSnippet: addr.village.snippet,
-        extractionMethod: 'english_address_parser',
-      });
-    }
-    if (!matchedMap.has('tehsil') && addr.tehsil) {
-      matchedMap.set('tehsil', {
-        fieldName: 'tehsil',
-        extractedValue: addr.tehsil.value,
-        status: proseStatus,
-        confidence: proseConf,
-        sourceSnippet: addr.tehsil.snippet,
-        extractionMethod: 'english_address_parser',
-      });
-    }
-    if (!matchedMap.has('district') && addr.district) {
-      matchedMap.set('district', {
-        fieldName: 'district',
-        extractedValue: addr.district.value,
-        status: proseStatus,
-        confidence: proseConf,
-        sourceSnippet: addr.district.snippet,
-        extractionMethod: 'english_address_parser',
-      });
-    }
   }
 
   // Pass 3: Infer areaUnit from full text near area if area was found without explicit unit
@@ -734,11 +811,12 @@ export function extractLandRecordFields(
     }
   }
 
-  return buildExtractionSummary(matchedMap, buyerField);
+  return buildExtractionSummary(matchedMap, ownerRelation, buyerField);
 }
 
 function buildExtractionSummary(
   matchedMap: Map<LandFieldName, ExtractedFieldDTO>,
+  ownerRelation: string | null = null,
   buyerField: ExtractedFieldDTO | null = null,
 ): ExtractionSummary {
   const fields: ExtractedFieldDTO[] = LAND_FIELD_ORDER.map((fieldName) => {
@@ -768,10 +846,12 @@ function buildExtractionSummary(
 
   return {
     fields,
+    ownerRelation,
     buyerName: buyerField?.extractedValue ?? null,
     buyerField,
     structured: {
       ownerName: getVal('ownerName'),
+      ownerRelation,
       buyerName: buyerField?.extractedValue ?? null,
       surveyNumber: getVal('surveyNumber'),
       khasraNumber: getVal('khasraNumber'),
@@ -804,6 +884,7 @@ export function mergeWithVisionExtraction(
   }
 
   const merged = new Map<LandFieldName, ExtractedFieldDTO>();
+  let ownerRelation: string | null = deterministic.ownerRelation ?? null;
   let buyerField: ExtractedFieldDTO | null = deterministic.buyerField ?? null;
   for (const field of deterministic.fields) {
     if (field.fieldName === 'buyerName') continue;
@@ -818,15 +899,17 @@ export function mergeWithVisionExtraction(
     if (!rawVal || PLACEHOLDER_MISSING.test(rawVal)) continue;
 
     if (vf.fieldName === 'buyerName') {
+      const { name: cleanBuyer } = splitHonorificAndRelation(rawVal);
+      if (!cleanBuyer) continue;
       const confidence = Math.max(0, Math.min(99, Math.round(vf.confidence)));
       const status: 'extracted' | 'uncertain' = vf.status === 'uncertain' ? 'uncertain' : 'extracted';
       if (!buyerField || confidence > buyerField.confidence + 4) {
         buyerField = {
           fieldName: 'buyerName',
-          extractedValue: rawVal,
+          extractedValue: cleanBuyer,
           status,
           confidence,
-          sourceSnippet: vf.sourceSnippet,
+          sourceSnippet: vf.sourceSnippet ? maskSensitiveIds(vf.sourceSnippet) : null,
           extractionMethod: vf.extractionMethod || 'gemini_vision_multimodal',
         };
       }
@@ -834,10 +917,16 @@ export function mergeWithVisionExtraction(
     }
 
     let normalizedVal = rawVal;
+    let candidateRelation: string | null = null;
     let status: 'extracted' | 'uncertain' = vf.status === 'uncertain' ? 'uncertain' : 'extracted';
     let confidence = Math.max(0, Math.min(99, Math.round(vf.confidence)));
 
-    if (
+    if (vf.fieldName === 'ownerName') {
+      const split = splitHonorificAndRelation(rawVal);
+      normalizedVal = split.name;
+      candidateRelation = split.relation;
+      if (!normalizedVal) continue;
+    } else if (
       vf.fieldName === 'surveyNumber' ||
       vf.fieldName === 'khasraNumber' ||
       vf.fieldName === 'khataNumber' ||
@@ -861,7 +950,7 @@ export function mergeWithVisionExtraction(
             extractedValue: trailingUnit,
             status,
             confidence,
-            sourceSnippet: vf.sourceSnippet,
+            sourceSnippet: vf.sourceSnippet ? maskSensitiveIds(vf.sourceSnippet) : null,
             extractionMethod: 'gemini_vision_multimodal',
           });
         }
@@ -885,12 +974,160 @@ export function mergeWithVisionExtraction(
         extractedValue: normalizedVal,
         status,
         confidence,
-        sourceSnippet: vf.sourceSnippet,
+        sourceSnippet: vf.sourceSnippet ? maskSensitiveIds(vf.sourceSnippet) : null,
         extractionMethod: vf.extractionMethod || 'gemini_vision_multimodal',
+      });
+      if (vf.fieldName === 'ownerName' && candidateRelation) {
+        ownerRelation = candidateRelation;
+      }
+    }
+  }
+
+  return buildExtractionSummary(merged, ownerRelation, buyerField);
+}
+
+/**
+ * Merges deterministic/rule-based extraction with grounded local LLM extraction.
+ * Rule-based values ALWAYS win on conflict; LLM values only fill missing gaps
+ * and carry `source: 'llm'` plus verbatim character offsets (`evidenceStart`/`evidenceEnd`).
+ */
+export function mergeWithLlmExtraction(
+  deterministic: ExtractionSummary,
+  llmResult: LlmExtractionResult | null | undefined,
+): ExtractionSummary {
+  if (!llmResult) {
+    return deterministic;
+  }
+
+  if (!llmResult.ok) {
+    return {
+      ...deterministic,
+      usedLlm: false,
+      llmModel: llmResult.model,
+      llmFallbackReason: llmResult.failureReason,
+      llmGroundingRejectedCount: llmResult.groundingRejectedCount,
+    };
+  }
+
+  const merged = new Map<LandFieldName, ExtractedFieldDTO>();
+  let ownerRelation: string | null = deterministic.ownerRelation ?? null;
+  let buyerField: ExtractedFieldDTO | null = deterministic.buyerField ?? null;
+  let filledByLlm = 0;
+
+  for (const field of deterministic.fields) {
+    if (field.fieldName === 'buyerName') continue;
+    if (field.status !== 'not_found' && field.extractedValue) {
+      merged.set(field.fieldName, {
+        ...field,
+        source: field.source ?? (field.extractionMethod === 'gemini_vision_multimodal' ? 'vision' : 'rules'),
       });
     }
   }
 
-  return buildExtractionSummary(merged, buyerField);
+  for (const fieldName of LAND_FIELD_ORDER) {
+    // Rule-based value always wins on conflict
+    if (merged.has(fieldName)) continue;
+
+    const llmField = llmResult.fields[fieldName];
+    if (!llmField || llmField.status === 'not_found' || !llmField.extractedValue) {
+      continue;
+    }
+
+    const rawVal = cleanCapturedValue(llmField.extractedValue);
+    if (!rawVal || PLACEHOLDER_MISSING.test(rawVal)) continue;
+
+    let normalizedVal = rawVal;
+    let status: 'extracted' | 'uncertain' = 'extracted';
+    let confidence = Math.min(72, Math.max(0, Math.round(llmField.confidence)));
+
+    if (fieldName === 'ownerName') {
+      const split = splitHonorificAndRelation(rawVal);
+      normalizedVal = split.name;
+      if (!ownerRelation && split.relation) {
+        ownerRelation = split.relation;
+      }
+      if (!normalizedVal) continue;
+    } else if (
+      fieldName === 'surveyNumber' ||
+      fieldName === 'khasraNumber' ||
+      fieldName === 'khataNumber' ||
+      fieldName === 'mutationNumber' ||
+      fieldName === 'registrationNumber'
+    ) {
+      normalizedVal = normalizeDevanagariNumerals(rawVal);
+    } else if (fieldName === 'landType') {
+      normalizedVal = normalizeLandType(rawVal);
+    } else if (fieldName === 'areaUnit') {
+      normalizedVal = detectAreaUnit(rawVal) ?? rawVal;
+    } else if (fieldName === 'area') {
+      const norm = normalizeDevanagariNumerals(rawVal);
+      const numMatch = norm.match(/^([+-]?\d+(?:[.,]\d+)?)(?:\s+(.*))?$/);
+      if (numMatch) {
+        normalizedVal = numMatch[1].replace(',', '.');
+      } else {
+        normalizedVal = norm;
+        confidence = Math.min(confidence, 52);
+        status = 'uncertain';
+      }
+    }
+
+    merged.set(fieldName, {
+      fieldName,
+      extractedValue: normalizedVal,
+      status,
+      confidence,
+      sourceSnippet: llmField.sourceSnippet ? maskSensitiveIds(llmField.sourceSnippet) : null,
+      extractionMethod: 'ollama_llm',
+      source: 'llm',
+      evidenceStart: llmField.evidenceStart ?? null,
+      evidenceEnd: llmField.evidenceEnd ?? null,
+    });
+    filledByLlm += 1;
+  }
+
+  if (!ownerRelation && llmResult.ownerRelation) {
+    const cleanRel = cleanCapturedValue(llmResult.ownerRelation);
+    if (cleanRel && !PLACEHOLDER_MISSING.test(cleanRel)) {
+      ownerRelation = cleanRel;
+      filledByLlm += 1;
+    }
+  }
+
+  if (
+    (!buyerField || buyerField.status === 'not_found' || !buyerField.extractedValue) &&
+    llmResult.buyerField &&
+    llmResult.buyerField.status !== 'not_found' &&
+    llmResult.buyerField.extractedValue
+  ) {
+    const { name: cleanBuyer } = splitHonorificAndRelation(
+      cleanCapturedValue(llmResult.buyerField.extractedValue),
+    );
+    if (cleanBuyer) {
+      buyerField = {
+        fieldName: 'buyerName',
+        extractedValue: cleanBuyer,
+        status: 'extracted',
+        confidence: Math.min(72, Math.max(0, Math.round(llmResult.buyerField.confidence))),
+        sourceSnippet: llmResult.buyerField.sourceSnippet
+          ? maskSensitiveIds(llmResult.buyerField.sourceSnippet)
+          : null,
+        extractionMethod: 'ollama_llm',
+        source: 'llm',
+        evidenceStart: llmResult.buyerField.evidenceStart ?? null,
+        evidenceEnd: llmResult.buyerField.evidenceEnd ?? null,
+      };
+      filledByLlm += 1;
+    }
+  }
+
+  const summary = buildExtractionSummary(merged, ownerRelation, buyerField);
+  return {
+    ...summary,
+    usedLlm: filledByLlm > 0,
+    llmModel: llmResult.model,
+    llmFallbackReason: null,
+    llmGroundingRejectedCount: llmResult.groundingRejectedCount,
+  };
 }
+
 

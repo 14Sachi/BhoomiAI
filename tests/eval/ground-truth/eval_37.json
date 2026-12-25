@@ -1,0 +1,31 @@
+{
+  "id": "eval_37",
+  "documentFile": "docs/eval_37.txt",
+  "referenceTextFile": "reference-text/eval_37.txt",
+  "documentType": "plain_text",
+  "documentKind": "sale_deed",
+  "layout": "english_narrative_deed",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "English narrative sale deed with honorifics, D/o + W/o relation clause, SELLER/PURCHASER, and labeled property schedule.",
+  "fields": {
+    "ownerName": "MAYA VENDOR ONE",
+    "surveyNumber": "SYN-370/1A",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "1.40",
+    "areaUnit": "Acre",
+    "village": "Deedpur",
+    "tehsil": "Sample Taluka",
+    "district": "Testnagar",
+    "landType": null,
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-3701"
+  },
+  "buyerName": "ROHIT BUYER ONE",
+  "ownerRelation": "D/o K. VENDOR W/o ARUN SAMPLE"
+}

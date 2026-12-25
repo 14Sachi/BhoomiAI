@@ -154,3 +154,16 @@ export async function createMigratedPGlitePool(): Promise<PGlitePoolAdapter> {
   await runDatabaseMigrations({ pool: adapter as unknown as Pool });
   return adapter;
 }
+
+/**
+ * Truncates all user tables in the public schema (preserving migration metadata)
+ * so a single migrated PGlite instance can be reused across tests in a file.
+ */
+export async function resetPGliteTables(pool: PGlitePoolAdapter): Promise<void> {
+  const { rows } = await pool.query(
+    `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '__drizzle_migrations' ORDER BY tablename`,
+  );
+  if (rows.length === 0) return;
+  const quoted = rows.map((row) => `"${String(row['tablename']).replace(/"/g, '""')}"`).join(', ');
+  await pool.query(`TRUNCATE TABLE ${quoted} RESTART IDENTITY CASCADE`);
+}

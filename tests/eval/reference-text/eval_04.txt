@@ -1,0 +1,13 @@
+SYNTHETIC EVALUATION FIXTURE — MUTATION EXTRACT
+Owner Name: Test Occupant Four
+Survey Number: SYN-415/2
+Khasra Number: SYN-44/7
+Khata Number: KH-SYN-4004
+Total Area: 12.00 Guntha
+Village: Dummykheda
+Tehsil: East Tehsil
+District: Samplezilla
+Land Type: Commercial
+Ownership Details: Leasehold (Synthetic)
+Mutation Number: MUT-SYN-404
+Registration Number: REG-SYN-4004

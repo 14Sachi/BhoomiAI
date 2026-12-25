@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useI18n } from '../context/I18nContext.tsx';
 import { ApiError, bhoomiApi } from '../services/api.ts';
 
-type AuthMode = 'login' | 'bootstrap' | 'forgot';
+type AuthMode = 'login' | 'bootstrap' | 'forgot' | 'request';
 
 export function AuthPage() {
   const {
@@ -73,10 +73,29 @@ export function AuthPage() {
         setAdminPasscode('');
         setSuccessNotice(t('auth.resetSuccess'));
         setMode('login');
+      } else if (mode === 'request') {
+        if (password !== confirmPassword) {
+          setError(t('auth.requestMismatchError'));
+          return;
+        }
+        const res = await bhoomiApi.requestAccess({
+          name: fullName,
+          email,
+          department,
+          password,
+        });
+        setFullName('');
+        setPassword('');
+        setConfirmPassword('');
+        setSuccessNotice(res.message);
+        setMode('login');
       } else {
         await loginWithPassword(email, password);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'PENDING_APPROVAL') {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Authentication failed. Please try again.');
     } finally {
       setSubmitting(false);
@@ -172,7 +191,7 @@ export function AuthPage() {
             <LanguageSwitcher variant="light" />
           </div>
 
-          {mode !== 'forgot' && canBootstrapAdmin && (
+          {mode !== 'forgot' && mode !== 'request' && canBootstrapAdmin && (
             <div
               role="tablist"
               aria-label="Authentication Mode"
@@ -224,14 +243,18 @@ export function AuthPage() {
               ? t('auth.formHeadingBootstrap')
               : mode === 'forgot'
                 ? t('auth.formHeadingForgot')
-                : t('auth.formHeadingSignIn')}
+                : mode === 'request'
+                  ? t('auth.formHeadingRequest')
+                  : t('auth.formHeadingSignIn')}
           </h2>
           <p className="mt-1.5 text-sm text-[#4B5B6B]">
             {mode === 'bootstrap'
               ? t('auth.formSubBootstrap')
               : mode === 'forgot'
                 ? t('auth.formSubForgot')
-                : t('auth.formSubSignIn')}
+                : mode === 'request'
+                  ? t('auth.formSubRequest')
+                  : t('auth.formSubSignIn')}
           </p>
 
           {sessionEndedMessage && !pendingApprovalMessage && !error && (
@@ -248,7 +271,7 @@ export function AuthPage() {
               role="status"
               className="mt-4 p-3.5 rounded-md bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] space-y-1"
             >
-              <p className="font-semibold text-[#78350F]">Account Pending Administrator Approval</p>
+              <p className="font-semibold text-[#78350F]">{t('auth.pendingHeading')}</p>
               <p>{pendingApprovalMessage}</p>
             </div>
           )}
@@ -272,7 +295,7 @@ export function AuthPage() {
           )}
 
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-            {mode === 'bootstrap' && (
+            {(mode === 'bootstrap' || mode === 'request') && (
               <div>
                 <label
                   htmlFor="auth-fullname"
@@ -338,7 +361,9 @@ export function AuthPage() {
                 >
                   {mode === 'forgot'
                     ? t('auth.newPasswordLabel')
-                    : `${t('auth.passwordLabel')}${mode === 'bootstrap' ? ' (minimum 8 characters)' : ''}`}
+                    : mode === 'request'
+                      ? t('auth.requestPasswordLabel')
+                      : `${t('auth.passwordLabel')}${mode === 'bootstrap' ? ' (minimum 8 characters)' : ''}`}
                 </label>
                 {mode === 'login' && (
                   <button
@@ -369,13 +394,15 @@ export function AuthPage() {
               />
             </div>
 
-            {mode === 'forgot' && (
+            {(mode === 'forgot' || mode === 'request') && (
               <div>
                 <label
                   htmlFor="auth-confirm-password"
                   className="block text-xs font-medium text-[#334155] mb-1"
                 >
-                  {t('auth.confirmPasswordLabel')}
+                  {mode === 'request'
+                    ? t('auth.confirmRequestPasswordLabel')
+                    : t('auth.confirmPasswordLabel')}
                 </label>
                 <input
                   id="auth-confirm-password"
@@ -384,13 +411,13 @@ export function AuthPage() {
                   minLength={8}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter new password"
+                  placeholder={mode === 'request' ? 'Re-enter password' : 'Re-enter new password'}
                   className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] focus:border-[#14533C]"
                 />
               </div>
             )}
 
-            {mode === 'bootstrap' && (
+            {(mode === 'bootstrap' || mode === 'request') && (
               <div>
                 <label
                   htmlFor="auth-department"
@@ -401,6 +428,7 @@ export function AuthPage() {
                 <input
                   id="auth-department"
                   type="text"
+                  required={mode === 'request'}
                   value={department}
                   onChange={(e) => setDepartment(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-[#CBD5E1] rounded-md bg-white text-[#0F1D2B] focus:border-[#14533C]"
@@ -443,6 +471,13 @@ export function AuthPage() {
                   <Lock className="w-4 h-4" aria-hidden="true" />
                   <span>{submitting ? t('auth.resetting') : t('auth.submitReset')}</span>
                 </>
+              ) : mode === 'request' ? (
+                <>
+                  <UserCheck className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    {submitting ? t('auth.submittingRequest') : t('auth.submitRequestAccess')}
+                  </span>
+                </>
               ) : (
                 <>
                   <Lock className="w-4 h-4" aria-hidden="true" />
@@ -451,7 +486,27 @@ export function AuthPage() {
               )}
             </button>
 
-            {mode === 'forgot' && (
+            {mode === 'login' && (
+              <p className="text-center text-xs text-[#4B5B6B]">
+                {t('auth.newOfficerPrompt')}{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('request');
+                    setError(null);
+                    setSuccessNotice(null);
+                    clearPendingApproval();
+                    setPassword('');
+                    setConfirmPassword('');
+                  }}
+                  className="font-medium text-[#14533C] hover:underline focus:outline-none focus:underline"
+                >
+                  {t('auth.requestAccessLink')}
+                </button>
+              </p>
+            )}
+
+            {(mode === 'forgot' || mode === 'request') && (
               <button
                 type="button"
                 onClick={() => {

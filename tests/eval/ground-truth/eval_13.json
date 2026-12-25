@@ -1,7 +1,10 @@
 {
   "id": "eval_13",
   "documentFile": "docs/eval_13.txt",
+  "referenceTextFile": "reference-text/eval_13.txt",
   "documentType": "plain_text",
+  "documentKind": "land_record_extract",
+  "layout": "standard_extract",
   "languageHint": "eng+hin",
   "script": "bilingual",
   "quality": "digital_text",

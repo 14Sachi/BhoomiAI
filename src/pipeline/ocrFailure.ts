@@ -2,12 +2,13 @@ import type { OcrFailureReason } from '../types/bhoomi.ts';
 
 export const OCR_FAILURE_LABELS: Record<OcrFailureReason, string> = {
   language_data_unavailable: 'language data unavailable',
+  local_vlm_unavailable: 'local VLM sidecar unavailable',
   engine_error: 'engine error',
   preprocess_error: 'preprocessing error',
   no_text: 'no legible text found',
 };
 
-const REASON_TAG_REGEX = /\[ocr_failure_reason:(language_data_unavailable|engine_error|preprocess_error|no_text)\]/;
+const REASON_TAG_REGEX = /\[ocr_failure_reason:(language_data_unavailable|local_vlm_unavailable|engine_error|preprocess_error|no_text)\]/;
 
 export function formatOcrFailureLabel(reason: OcrFailureReason): string {
   return `OCR failed: ${OCR_FAILURE_LABELS[reason]}`;

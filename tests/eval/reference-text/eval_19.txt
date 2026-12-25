@@ -1,0 +1,14 @@
+SYNTHETIC LAND REVENUE EXTRACT
+CLEAN SCAN FIXTURE — NOT A REAL RECORD
+Owner Name: Fixture Scan Gamma
+Survey Number: SYN-190/4
+Khasra Number: SYN-19/5
+Khata Number: KH-1903
+Total Area: 210.50 Sq. Meter
+Village: Examplegaon
+Tehsil: Model Taluka
+District: Mockpur
+Land Type: Residential
+Ownership Details: Freehold Synthetic
+Mutation Number: MUT-SYN-190
+Registration Number: REG-SYN-1903

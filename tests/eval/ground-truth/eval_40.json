@@ -1,0 +1,31 @@
+{
+  "id": "eval_40",
+  "documentFile": "docs/eval_40.png",
+  "referenceTextFile": "reference-text/eval_40.txt",
+  "documentType": "scanned_image",
+  "documentKind": "sale_deed",
+  "layout": "english_narrative_deed",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "clean_scan",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Clean PNG scan of an English narrative sale deed.",
+  "fields": {
+    "ownerName": "NEHA SAMPLE FOUR",
+    "surveyNumber": "SYN-400/2B",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "1.75",
+    "areaUnit": "Acre",
+    "village": "ScanDeedpur",
+    "tehsil": null,
+    "district": "Testnagar",
+    "landType": null,
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-4004"
+  },
+  "buyerName": "AJAY FIXTURE FOUR",
+  "ownerRelation": "D/o P. SAMPLE"
+}

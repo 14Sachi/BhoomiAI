@@ -1,0 +1,31 @@
+{
+  "id": "eval_52",
+  "documentFile": "docs/eval_52.png",
+  "referenceTextFile": "reference-text/eval_52.txt",
+  "documentType": "scanned_image",
+  "documentKind": "sale_deed",
+  "layout": "stamp_paper_noise",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "clean_scan",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Clean PNG scan of an English e-stamp sale deed with header noise above ABSOLUTE SALE DEED.",
+  "fields": {
+    "ownerName": "RANI STAMP TWO",
+    "surveyNumber": "SYN-520/2",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "210.00",
+    "areaUnit": "Sq. Meter",
+    "village": "Stampwadi",
+    "tehsil": null,
+    "district": "Mockpur",
+    "landType": null,
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-5202"
+  },
+  "buyerName": "ARJUN BUYER TWO",
+  "ownerRelation": "D/o V. STAMP"
+}

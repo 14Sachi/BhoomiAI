@@ -1,7 +1,10 @@
 {
   "id": "eval_16",
   "documentFile": "docs/eval_16.txt",
+  "referenceTextFile": "reference-text/eval_16.txt",
   "documentType": "plain_text",
+  "documentKind": "land_record_extract",
+  "layout": "standard_extract",
   "languageHint": "hin",
   "script": "devanagari",
   "quality": "digital_text",

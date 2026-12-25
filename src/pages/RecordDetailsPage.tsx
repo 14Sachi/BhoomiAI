@@ -408,17 +408,50 @@ export function RecordDetailsPage() {
                         )}
                     </td>
                     <td className="py-2.5 px-4 text-xs text-[#4B5B6B] capitalize whitespace-nowrap">
-                      {field.status.replace('_', ' ')}
+                      <span>{field.status.replace('_', ' ')}</span>
+                      {field.source === 'llm' && (
+                        <span className="ml-1.5 text-[10px] font-mono uppercase text-[#1E40AF] border border-[#BFDBFE] bg-[#EFF6FF] px-1 py-0.5 rounded">
+                          LLM
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-[#0F1D2B] whitespace-nowrap">
                       {field.confidence.toFixed(0)}%
                     </td>
-                    <td className="py-2.5 px-4 font-mono text-xs text-[#4B5B6B] max-w-md truncate">
-                      {field.sourceSnippet || '—'}
+                    <td className="py-2.5 px-4 font-mono text-xs text-[#4B5B6B] max-w-md">
+                      <div className="truncate" title={field.sourceSnippet ?? undefined}>
+                        {field.sourceSnippet || '—'}
+                      </div>
+                      {field.evidenceStart != null && field.evidenceEnd != null && (
+                        <div className="text-[10px] text-[#526271] tabular-nums">
+                          chars {field.evidenceStart}–{field.evidenceEnd}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );
               })}
+              {(record.ownerRelation || record.documentKindHint === 'sale_deed') && (
+                <tr className="hover:bg-[#FAFBFB] bg-[#F8FAF9]/60">
+                  <td className="py-2.5 px-4 text-xs font-medium text-[#334155] whitespace-nowrap">
+                    Owner / Seller Relation
+                  </td>
+                  <td className="py-2.5 px-4 text-sm text-[#0F1D2B]">
+                    {record.ownerRelation || (
+                      <span className="text-[#526271] italic">{t('common.notFound')}</span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-4 text-xs text-[#4B5B6B] capitalize whitespace-nowrap">
+                    {record.ownerRelation ? 'extracted' : 'not found'}
+                  </td>
+                  <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-[#0F1D2B] whitespace-nowrap">
+                    —
+                  </td>
+                  <td className="py-2.5 px-4 font-mono text-xs text-[#4B5B6B] max-w-md truncate">
+                    —
+                  </td>
+                </tr>
+              )}
               {(record.buyerName || record.buyerField || record.documentKindHint === 'sale_deed') && (
                 <tr className="hover:bg-[#FAFBFB] bg-[#F8FAF9]/60">
                   <td className="py-2.5 px-4 text-xs font-medium text-[#334155] whitespace-nowrap">
@@ -430,13 +463,28 @@ export function RecordDetailsPage() {
                     )}
                   </td>
                   <td className="py-2.5 px-4 text-xs text-[#4B5B6B] capitalize whitespace-nowrap">
-                    {(record.buyerField?.status ?? 'not_found').replace('_', ' ')}
+                    <span>
+                      {(record.buyerField?.status ?? (record.buyerName ? 'extracted' : 'not_found')).replace('_', ' ')}
+                    </span>
+                    {record.buyerField?.source === 'llm' && (
+                      <span className="ml-1.5 text-[10px] font-mono uppercase text-[#1E40AF] border border-[#BFDBFE] bg-[#EFF6FF] px-1 py-0.5 rounded">
+                        LLM
+                      </span>
+                    )}
                   </td>
                   <td className="py-2.5 px-4 font-mono tabular-nums text-xs text-[#0F1D2B] whitespace-nowrap">
                     {(record.buyerField?.confidence ?? 0).toFixed(0)}%
                   </td>
-                  <td className="py-2.5 px-4 font-mono text-xs text-[#4B5B6B] max-w-md truncate">
-                    {record.buyerField?.sourceSnippet || '—'}
+                  <td className="py-2.5 px-4 font-mono text-xs text-[#4B5B6B] max-w-md">
+                    <div className="truncate" title={record.buyerField?.sourceSnippet ?? undefined}>
+                      {record.buyerField?.sourceSnippet || '—'}
+                    </div>
+                    {record.buyerField?.evidenceStart != null &&
+                      record.buyerField?.evidenceEnd != null && (
+                        <div className="text-[10px] text-[#526271] tabular-nums">
+                          chars {record.buyerField.evidenceStart}–{record.buyerField.evidenceEnd}
+                        </div>
+                      )}
                   </td>
                 </tr>
               )}

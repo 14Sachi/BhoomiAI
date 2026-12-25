@@ -1,0 +1,31 @@
+{
+  "id": "eval_38",
+  "documentFile": "docs/eval_38.txt",
+  "referenceTextFile": "reference-text/eval_38.txt",
+  "documentType": "plain_text",
+  "documentKind": "sale_deed",
+  "layout": "english_narrative_deed",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "English sale deed with unlabelled R/o addresses only (village/tehsil/district must remain null) and no survey/area.",
+  "fields": {
+    "ownerName": "VIKRAM SELLER TWO",
+    "surveyNumber": null,
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": null,
+    "areaUnit": null,
+    "village": null,
+    "tehsil": null,
+    "district": null,
+    "landType": "Residential",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-3802"
+  },
+  "buyerName": "PRIYA PURCHASER TWO",
+  "ownerRelation": "S/o H. SELLER"
+}

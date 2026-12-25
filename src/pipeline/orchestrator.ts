@@ -19,6 +19,8 @@ import {
 } from '../storage/storageProvider.ts';
 import {
   DEFAULT_VALIDATION_SETTINGS,
+  REQUIRED_LAND_FIELDS,
+  SALE_DEED_REQUIRED_FIELDS,
   type DocumentKindHint,
   type DocumentType,
   type PipelineStageRecord,
@@ -30,7 +32,17 @@ import {
   DEFAULT_DOCUMENT_KIND_HINT,
   resolveDocumentKindHint,
 } from './documentKind.ts';
-import { extractLandRecordFields, mergeWithVisionExtraction } from './extractor.ts';
+import {
+  extractLandRecordFields,
+  mergeWithLlmExtraction,
+  mergeWithVisionExtraction,
+} from './extractor.ts';
+import {
+  extractWithOllama,
+  findVerbatimEvidenceOffsets,
+  type LlmExtractionOptions,
+  type LlmExtractionResult,
+} from './llmExtractor.ts';
 import {
   classifyLandDocument,
   getDefaultClassifierState,
@@ -42,6 +54,7 @@ import {
   parseOcrFailureReason,
 } from './ocrFailure.ts';
 import { runOcrEngine, type TessdataDownloaderFn } from './ocrEngine.ts';
+import { maskSensitiveIds, sanitizeForLog, sanitizeLogMessage } from './piiRedaction.ts';
 import { preprocessDocumentBuffer } from './preprocessor.ts';
 import { validateLandRecord, type ExistingRecordCandidate } from './validator.ts';
 
@@ -61,7 +74,7 @@ export async function getSystemSettings(): Promise<SystemValidationSettings> {
     }
     return DEFAULT_VALIDATION_SETTINGS;
   } catch (error) {
-    console.error('Failed to read system settings, using defaults:', error);
+    console.error('Failed to read system settings, using defaults:', sanitizeLogMessage(error));
     return DEFAULT_VALIDATION_SETTINGS;
   }
 }
@@ -77,7 +90,7 @@ export async function getLocalMlModelState(): Promise<SerializedMlClassifierStat
       return rows[0].value as SerializedMlClassifierState;
     }
   } catch (error) {
-    console.error('Failed to load local ML model state, using seed classifier:', error);
+    console.error('Failed to load local ML model state, using seed classifier:', sanitizeLogMessage(error));
   }
   return getDefaultClassifierState();
 }
@@ -91,16 +104,19 @@ export async function recordAuditLog(params: {
   details?: Record<string, unknown>;
 }): Promise<void> {
   try {
+    const sanitizedDetails = params.details
+      ? (sanitizeForLog(params.details) as Record<string, unknown>)
+      : null;
     await db.insert(auditLogs).values({
       actorUserId: params.actorUserId,
-      actorLabel: params.actorLabel,
+      actorLabel: maskSensitiveIds(params.actorLabel),
       action: params.action,
       entityType: params.entityType,
       entityId: params.entityId,
-      details: params.details ?? null,
+      details: sanitizedDetails,
     });
   } catch (error) {
-    console.error('Audit log write failed:', error);
+    console.error('Audit log write failed:', sanitizeLogMessage(error));
   }
 }
 
@@ -138,6 +154,7 @@ export interface ProcessQueuedDocumentOptions {
   forceRerun?: boolean;
   tessdataDownloader?: TessdataDownloaderFn;
   ocrModeOverride?: 'hybrid_tiered' | 'local_only' | 'vision_first';
+  llmExtractor?: (ocrText: string, options?: LlmExtractionOptions) => Promise<LlmExtractionResult>;
 }
 
 type DocumentRow = typeof documents.$inferSelect;
@@ -428,9 +445,10 @@ async function executePipelineForDocument(
       });
 
     const ocrFailureReason =
-      ocrOut.processingStatus === 'failed'
-        ? (ocrOut.failureReason ?? parseOcrFailureReason(ocrOut.errorInfo, ocrOut.processingStatus))
-        : null;
+      ocrOut.failureReason ??
+      (ocrOut.processingStatus === 'failed'
+        ? parseOcrFailureReason(ocrOut.errorInfo, ocrOut.processingStatus)
+        : null);
     const ocrFailed = ocrOut.processingStatus === 'failed';
     const ocrFailureHeadline = ocrFailureReason
       ? formatOcrFailureLabel(ocrFailureReason)
@@ -477,8 +495,81 @@ async function executePipelineForDocument(
 
     const mlModel = await getLocalMlModelState();
     const mlClassification = classifyLandDocument(ocrOut.rawText, mlModel);
-    const deterministicExt = extractLandRecordFields(ocrOut.rawText, ocrOut.meanConfidence);
-    const extraction = mergeWithVisionExtraction(deterministicExt, ocrOut.aiExtractedFields);
+    const deterministicExt = extractLandRecordFields(ocrOut.rawText, ocrOut.meanConfidence, {
+      documentKind: documentKindHint,
+    });
+    let extraction = mergeWithVisionExtraction(deterministicExt, ocrOut.aiExtractedFields);
+
+    // Optional local-only Ollama LLM tier: invoke ONLY when rule-based extraction missed required fields
+    const requiredFields =
+      documentKindHint === 'sale_deed' ? SALE_DEED_REQUIRED_FIELDS : REQUIRED_LAND_FIELDS;
+    const missingRequiredAfterRules = requiredFields.filter((name) => {
+      const f = extraction.fields.find((item) => item.fieldName === name);
+      return !f || f.status === 'not_found' || !f.extractedValue?.trim();
+    });
+
+    let llmNote = '';
+    let llmDetails: Record<string, unknown> | undefined;
+    const ollamaConfigured = Boolean(process.env['OLLAMA_URL']?.trim()) || Boolean(options.llmExtractor);
+
+    if (
+      missingRequiredAfterRules.length > 0 &&
+      ollamaConfigured &&
+      !ocrFailed &&
+      ocrOut.rawText.trim().length > 0
+    ) {
+      const runLlm = options.llmExtractor ?? extractWithOllama;
+      const llmRes = await runLlm(ocrOut.rawText, { documentKindHint });
+      extraction = mergeWithLlmExtraction(extraction, llmRes);
+      if (llmRes.ok) {
+        llmNote = extraction.usedLlm
+          ? ` Local LLM (${llmRes.model}) filled gaps (${llmRes.acceptedCount} grounded, ${llmRes.groundingRejectedCount} rejected).`
+          : ` Local LLM (${llmRes.model}) ran (${llmRes.acceptedCount} grounded, ${llmRes.groundingRejectedCount} rejected; no gaps filled).`;
+      } else {
+        llmNote = ` Local LLM skipped: ${llmRes.failureReason ?? 'unavailable'}.`;
+      }
+      llmDetails = {
+        usedLlm: Boolean(extraction.usedLlm),
+        llmModel: llmRes.model,
+        llmOk: llmRes.ok,
+        llmAttempts: llmRes.attempts,
+        llmProposed: llmRes.proposedCount,
+        llmAccepted: llmRes.acceptedCount,
+        llmGroundingRejected: llmRes.groundingRejectedCount,
+        llmFallbackReason: llmRes.failureReason,
+      };
+    }
+
+    // Attach source + verbatim character offsets for every extracted field that lacks them
+    const enrichFieldEvidence = (field: typeof extraction.fields[number]) => {
+      if (field.status === 'not_found' || !field.extractedValue) {
+        return field;
+      }
+      const source =
+        field.source ??
+        (field.extractionMethod === 'ollama_llm'
+          ? 'llm'
+          : field.extractionMethod === 'gemini_vision_multimodal'
+            ? 'vision'
+            : 'rules');
+      if (field.evidenceStart != null && field.evidenceEnd != null) {
+        return { ...field, source };
+      }
+      const match = findVerbatimEvidenceOffsets(ocrOut.rawText, field.extractedValue);
+      return {
+        ...field,
+        source,
+        evidenceStart: match?.start ?? null,
+        evidenceEnd: match?.end ?? null,
+      };
+    };
+
+    extraction = {
+      ...extraction,
+      fields: extraction.fields.map(enrichFieldEvidence),
+      buyerField: extraction.buyerField ? enrichFieldEvidence(extraction.buyerField) : null,
+    };
+
     const extractedCount = extraction.fields.filter((f) => f.status !== 'not_found').length;
 
     const extStageEntry: PipelineStageRecord = {
@@ -486,7 +577,7 @@ async function executePipelineForDocument(
       label: 'ML Classification & Field Extraction',
       status: 'completed',
       durationMs: Math.max(1, Date.now() - extStart),
-      summary: `Local ML classified as ${mlClassification.label} (${mlClassification.confidence}%). Extracted ${extractedCount} of ${extraction.fields.length} structured fields.`,
+      summary: `Local ML classified as ${mlClassification.label} (${mlClassification.confidence}%). Extracted ${extractedCount} of ${extraction.fields.length} structured fields.${llmNote}`,
     };
     const extStageIndex = stages.findIndex((s) => s.stage === 'extraction');
     if (extStageIndex >= 0) {
@@ -544,7 +635,11 @@ async function executePipelineForDocument(
       validation.validationStatus,
       validation.hasDuplicateRisk,
       settings,
-      { forceLowTier: Boolean(ocrOut.degradedFromLanguage), documentKind: documentKindHint },
+      {
+        forceLowTier: Boolean(ocrOut.degradedFromLanguage),
+        usedLlm: Boolean(extraction.usedLlm),
+        documentKind: documentKindHint,
+      },
     );
 
     const routeStageEntry: PipelineStageRecord = {
@@ -569,6 +664,8 @@ async function executePipelineForDocument(
 
     const recordPayload = {
       ownerName: extraction.structured.ownerName,
+      ownerRelation: extraction.structured.ownerRelation,
+      buyerName: extraction.structured.buyerName,
       surveyNumber: extraction.structured.surveyNumber,
       khasraNumber: extraction.structured.khasraNumber,
       khataNumber: extraction.structured.khataNumber,
@@ -649,6 +746,9 @@ async function executePipelineForDocument(
             confidence: f.confidence,
             sourceSnippet: f.sourceSnippet,
             extractionMethod: f.extractionMethod,
+            extractionSource: f.source ?? null,
+            evidenceStart: f.evidenceStart ?? null,
+            evidenceEnd: f.evidenceEnd ?? null,
           })),
         );
       }
@@ -715,6 +815,7 @@ async function executePipelineForDocument(
           issueCount: validation.issues.length,
           hasDuplicateRisk: validation.hasDuplicateRisk,
           failureReason: ocrFailureReason,
+          ...(llmDetails ? { llm: llmDetails } : {}),
         },
       });
     }
@@ -731,7 +832,8 @@ async function executePipelineForDocument(
       warning: ocrOut.warning ?? null,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unexpected processing error.';
+    const rawMessage = error instanceof Error ? error.message : 'Unexpected processing error.';
+    const message = maskSensitiveIds(rawMessage);
     await db
       .update(documents)
       .set({
@@ -983,13 +1085,17 @@ export async function revalidateStoredLandRecord(landRecordId: number): Promise<
     .where(eq(ocrResults.documentId, record.documentId))
     .limit(1);
 
+  const usedLlm = fieldRows.some(
+    (f) => f.extractionSource === 'llm' || f.extractionMethod === 'ollama_llm',
+  );
+
   const routing = assessConfidenceAndRoute(
     ocrRow?.meanConfidence ?? record.overallConfidence,
     mappedFields,
     validation.validationStatus,
     validation.hasDuplicateRisk,
     settings,
-    { documentKind: documentKindHint },
+    { usedLlm, documentKind: documentKindHint },
   );
 
   await db.delete(validationResults).where(eq(validationResults.landRecordId, landRecordId));

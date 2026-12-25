@@ -1,0 +1,29 @@
+{
+  "id": "eval_45",
+  "documentFile": "docs/eval_45.png",
+  "referenceTextFile": "reference-text/eval_45.txt",
+  "documentType": "scanned_image",
+  "documentKind": "sale_deed",
+  "layout": "hindi_narrative_deed",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "clean_scan",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Clean PNG scan of a Hindi sale deed with Devanagari numerals.",
+  "fields": {
+    "ownerName": "नमूना विक्रेता चार",
+    "surveyNumber": "451/1",
+    "khasraNumber": "45/3",
+    "khataNumber": null,
+    "area": "1.80",
+    "areaUnit": "Hectare",
+    "village": "नमूनाग्राम",
+    "tehsil": "परीक्षण तहसील",
+    "district": "नमूनानगर",
+    "landType": "Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "निब-4504"
+  }
+}

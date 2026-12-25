@@ -5,6 +5,7 @@ export type DocumentKindHint = 'land_record_extract' | 'sale_deed';
 export type ProcessingStatus = 'queued' | 'processing' | 'completed' | 'failed';
 export type OcrFailureReason =
   | 'language_data_unavailable'
+  | 'local_vlm_unavailable'
   | 'engine_error'
   | 'preprocess_error'
   | 'no_text';
@@ -111,6 +112,14 @@ export interface AuthUser {
   createdAt: string;
 }
 
+export interface PendingAccessRequest {
+  id: number;
+  fullName: string;
+  email: string;
+  department: string;
+  createdAt: string;
+}
+
 export interface PipelineStageRecord {
   stage:
     | 'upload'
@@ -156,6 +165,9 @@ export interface ExtractedFieldDTO {
   confidence: number;
   sourceSnippet: string | null;
   extractionMethod: string;
+  source?: 'rules' | 'llm' | 'vision' | null;
+  evidenceStart?: number | null;
+  evidenceEnd?: number | null;
 }
 
 export interface ValidationIssueDTO {
@@ -210,6 +222,7 @@ export interface LandRecordSummary {
   extractionConfidence?: number | null;
   extractedFieldCount?: number | null;
   documentKindHint?: DocumentKindHint;
+  ownerRelation?: string | null;
   buyerName?: string | null;
   confidenceTier: ConfidenceTier;
   validationStatus: ValidationStatus;
@@ -279,7 +292,7 @@ export interface LandRecordDetail extends LandRecordSummary {
 }
 
 export type OcrRoutingMode = 'hybrid_tiered' | 'local_only' | 'vision_first';
-export type OcrEngineTier = 'local' | 'vision';
+export type OcrEngineTier = 'local' | 'local_vlm' | 'vision';
 
 export type LandDocumentCategory =
   | 'sale_deed'

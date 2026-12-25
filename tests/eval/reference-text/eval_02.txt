@@ -1,0 +1,13 @@
+SYNTHETIC EVALUATION FIXTURE — JAMABANDI REGISTER
+Owner Name: Sample Farmer Two
+Survey Number: SYN-204/3
+Khasra Number: SYN-22/5
+Khata Number: KH-SYN-2002
+Plot Area: 5.50 Acres
+Village: Testwadi
+Tehsil: North Block
+District: Demodist
+Land Type: Unirrigated Agricultural
+Ownership Details: Joint Tenure (Synthetic)
+Mutation Number: MUT-SYN-202
+Registration Number: REG-SYN-2002

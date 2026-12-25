@@ -3,17 +3,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express from 'express';
+import { sanitizeLogMessage } from './src/pipeline/piiRedaction.ts';
 import helmet from 'helmet';
 import { formatDbConnectionError } from './src/db/connectionError.ts';
 import { pool } from './src/db/index.ts';
 import { isStartupMigrationsEnabled, runDatabaseMigrations } from './src/db/migrate.ts';
 import { validateGeminiVisionConfig } from './src/pipeline/geminiVisionOcr.ts';
-import {
-  ensureTessdataDownloaded,
-  getConfiguredTessdataLanguages,
-  inspectTessdataStatus,
-  resolveTessdataDir,
-} from './src/pipeline/tessdataManager.ts';
+import { verifyStartupTessdata } from './src/pipeline/tessdataManager.ts';
 import { resolveSessionSecret } from './src/server/authService.ts';
 import {
   isQueuePermissionError,
@@ -197,9 +193,9 @@ async function startServer() {
   app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     const dbError = formatDbConnectionError(err);
     if (dbError) {
-      console.error('Unhandled API database error:', dbError);
+      console.error('Unhandled API database error:', sanitizeLogMessage(dbError));
     } else {
-      console.error('Unhandled API error:', err);
+      console.error('Unhandled API error:', sanitizeLogMessage(err));
     }
     res.status(500).json({ error: 'An internal server error occurred.' });
   });
@@ -287,30 +283,7 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   // Resolve and verify Tesseract tessdata directory before accepting traffic
-  const tessdataDir = resolveTessdataDir();
-  const requiredLangs = getConfiguredTessdataLanguages();
-  console.log(`[BhoomiAI] Tesseract tessdata directory: ${tessdataDir}`);
-  try {
-    await ensureTessdataDownloaded(requiredLangs, tessdataDir);
-  } catch (err) {
-    console.warn(
-      '[BhoomiAI] Warning: Unable to prefetch Tesseract tessdata at startup:',
-      err instanceof Error ? err.message : 'unknown error',
-    );
-  }
-  const tessdataStatus = await inspectTessdataStatus(requiredLangs, tessdataDir);
-  const langSummary = Object.entries(tessdataStatus.languages)
-    .map(([lang, info]) => (info.available ? `${lang}=ok(${info.sizeBytes}B)` : `${lang}=MISSING`))
-    .join(', ');
-  if (tessdataStatus.allAvailable) {
-    console.log(`[BhoomiAI] Tessdata ready: ${langSummary}`);
-  } else {
-    const message = `Missing Tesseract language data in ${tessdataDir}: ${tessdataStatus.missing.join(', ')} (${langSummary})`;
-    if (isProduction) {
-      throw new Error(message);
-    }
-    console.warn(`[BhoomiAI] Warning: ${message}`);
-  }
+  await verifyStartupTessdata({ isProduction });
 
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`BhoomiAI server running on http://localhost:${PORT} (bound to 0.0.0.0:${PORT}, ${isProduction ? 'production' : 'development'})`);

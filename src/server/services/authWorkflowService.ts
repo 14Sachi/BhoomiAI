@@ -6,6 +6,7 @@ import type { AuthUser, UserRole } from '../../types/bhoomi.ts';
 import {
   GoogleAuthError,
   hashPassword,
+  PENDING_USER_ROLE,
   serializeUser,
   upsertGoogleUser,
   verifyPassword,
@@ -14,6 +15,7 @@ import {
   bootstrapAdminInTransaction,
   bumpUserTokenVersion,
   countDocuments,
+  createPendingAccessRequest,
   findUserByEmail,
   findUserById,
   getUserProvisioningCounts,
@@ -131,6 +133,43 @@ export async function bootstrapAdminAccount(params: {
   };
 }
 
+export const ACCESS_REQUEST_NEUTRAL_MESSAGE =
+  'If this email is eligible, your access request has been submitted for administrator approval.';
+
+export async function submitAccessRequest(params: {
+  name: string;
+  email: string;
+  department: string;
+  password: string;
+}): Promise<{ ok: true; message: string }> {
+  const email = params.email.trim().toLowerCase();
+  const fullName = params.name.trim();
+  const department = params.department.trim();
+
+  // Always hash the password so existing and new emails have comparable response timing.
+  const passwordHash = await hashPassword(params.password);
+  const created = await createPendingAccessRequest({
+    uid: `local_${crypto.randomUUID()}`,
+    email,
+    fullName,
+    department,
+    passwordHash,
+  });
+
+  if (created) {
+    await recordAuditLog({
+      actorUserId: null,
+      actorLabel: `${created.fullName} (Access Request)`,
+      action: 'access_requested',
+      entityType: 'user',
+      entityId: created.id,
+      details: { email: created.email, department: created.department },
+    });
+  }
+
+  return { ok: true, message: ACCESS_REQUEST_NEUTRAL_MESSAGE };
+}
+
 export async function authenticateWithPassword(params: {
   email: string;
   password: string;
@@ -140,7 +179,7 @@ export async function authenticateWithPassword(params: {
       user: AuthUser;
       sessionPayload: { id: number; uid: string; role: UserRole; tokenVersion: number };
     }
-  | { ok: false; status: 401 | 403; error: string }
+  | { ok: false; status: 401 | 403; error: string; code?: string }
 > {
   const email = params.email.toLowerCase();
   const userRow = await findUserByEmail(email);
@@ -154,6 +193,16 @@ export async function authenticateWithPassword(params: {
 
   if (!userRow || !passwordMatches) {
     return { ok: false, status: 401, error: 'Invalid email or password.' };
+  }
+
+  if (userRow.role === PENDING_USER_ROLE) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'PENDING_APPROVAL',
+      error:
+        'Your account request is pending administrator approval. Please wait for an administrator to approve your access.',
+    };
   }
 
   if (!userRow.isActive) {

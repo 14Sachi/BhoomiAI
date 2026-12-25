@@ -1,0 +1,6 @@
+SYNTHETIC BILINGUAL TAB-SEPARATED FIXTURE
+Owner Name: Fixture Holder Fifty	Survey Number: SYN-500/1
+खसरा संख्या: ५०/३	Khata Number: KH-5001
+Total Area: 4.10 Acres	Land Type: Unirrigated Agricultural
+ग्राम: मोकमपुर	Taluka: Model Taluka	District: Samplezilla
+Registration Number: REG-SYN-5001

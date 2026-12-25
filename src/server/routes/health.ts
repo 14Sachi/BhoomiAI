@@ -1,5 +1,7 @@
 import express, { type Router } from 'express';
 import { formatDbErrorMessage } from '../../db/connectionError.ts';
+import { checkOllamaHealth } from '../../pipeline/llmExtractor.ts';
+import { checkLocalVlmHealth } from '../../pipeline/localVlmClient.ts';
 import { inspectTessdataStatus } from '../../pipeline/tessdataManager.ts';
 import { checkDatabaseHealth } from '../repositories/authRepository.ts';
 
@@ -22,7 +24,11 @@ export function createHealthRouter(): Router {
   const router = express.Router();
 
   router.get('/health', async (_req, res) => {
-    const tessdataStatus = await inspectTessdataStatus();
+    const [tessdataStatus, ocrSidecar, ollama] = await Promise.all([
+      inspectTessdataStatus(),
+      checkLocalVlmHealth(),
+      checkOllamaHealth(),
+    ]);
     const tessdata = formatPublicTessdataStatus(tessdataStatus);
     try {
       await checkDatabaseHealth();
@@ -30,6 +36,8 @@ export function createHealthRouter(): Router {
         status: tessdata.allAvailable ? 'connected' : 'degraded',
         database: 'postgresql',
         tessdata,
+        ocrSidecar,
+        ollama,
         timestamp: new Date().toISOString(),
       });
     } catch (error) {
@@ -38,6 +46,8 @@ export function createHealthRouter(): Router {
         status: 'degraded',
         database: 'unreachable',
         tessdata,
+        ocrSidecar,
+        ollama,
         timestamp: new Date().toISOString(),
       });
     }

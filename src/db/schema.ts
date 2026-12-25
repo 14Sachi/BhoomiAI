@@ -82,6 +82,8 @@ export const landRecords = pgTable(
       .notNull()
       .unique(),
     ownerName: text('owner_name'),
+    ownerRelation: text('owner_relation'),
+    buyerName: text('buyer_name'),
     surveyNumber: text('survey_number'),
     khasraNumber: text('khasra_number'),
     khataNumber: text('khata_number'),
@@ -131,6 +133,9 @@ export const extractedFields = pgTable(
     confidence: doublePrecision('confidence').notNull().default(0),
     sourceSnippet: text('source_snippet'),
     extractionMethod: text('extraction_method').notNull().default('rule_pattern'),
+    extractionSource: text('extraction_source'), // 'rules' | 'llm' | 'vision'
+    evidenceStart: integer('evidence_start'),
+    evidenceEnd: integer('evidence_end'),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [index('idx_extracted_fields_record').on(table.landRecordId)],

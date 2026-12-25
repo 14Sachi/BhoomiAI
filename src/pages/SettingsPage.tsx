@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BookOpen, Cpu, Download, ExternalLink, RefreshCw, Save, UserPlus } from 'lucide-react';
-import { formatDateTime, formatRoleLabel } from '../components/StatusText.tsx';
+import { ConfirmDialog, formatDateTime, formatRoleLabel } from '../components/StatusText.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useI18n } from '../context/I18nContext.tsx';
 import { bhoomiApi } from '../services/api.ts';
@@ -9,6 +9,7 @@ import {
   type AuthUser,
   type HybridMlStatus,
   type OcrRoutingMode,
+  type PendingAccessRequest,
   type SystemValidationSettings,
   type UserRole,
 } from '../types/bhoomi.ts';
@@ -27,6 +28,12 @@ export function SettingsPage() {
   const [settings, setSettings] = useState<SystemValidationSettings>(DEFAULT_VALIDATION_SETTINGS);
   const [mlStatus, setMlStatus] = useState<HybridMlStatus | null>(null);
   const [usersList, setUsersList] = useState<AuthUser[]>([]);
+  const [pendingRequests, setPendingRequests] = useState<PendingAccessRequest[]>([]);
+  const [pendingRoleChoices, setPendingRoleChoices] = useState<
+    Record<number, 'officer' | 'reviewer'>
+  >({});
+  const [busyRequestId, setBusyRequestId] = useState<number | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<PendingAccessRequest | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [retrainingMl, setRetrainingMl] = useState(false);
@@ -58,8 +65,12 @@ export function SettingsPage() {
       setSettings(settingsRes.settings);
       setMlStatus(mlRes);
       if (isAdmin) {
-        const usersRes = await bhoomiApi.getUsers();
+        const [usersRes, pendingRes] = await Promise.all([
+          bhoomiApi.getUsers(),
+          bhoomiApi.getPendingRequests(),
+        ]);
         setUsersList(usersRes.users);
+        setPendingRequests(pendingRes.requests);
       }
     } catch (err) {
       setFeedback({
@@ -192,6 +203,56 @@ export function SettingsPage() {
         type: 'error',
         message: err instanceof Error ? err.message : 'Failed to update user.',
       });
+    }
+  };
+
+  const handleApproveRequest = async (req: PendingAccessRequest) => {
+    const role = pendingRoleChoices[req.id] ?? 'officer';
+    setBusyRequestId(req.id);
+    setFeedback(null);
+    try {
+      await bhoomiApi.approvePendingRequest(req.id, role);
+      const [usersRes, pendingRes] = await Promise.all([
+        bhoomiApi.getUsers(),
+        bhoomiApi.getPendingRequests(),
+      ]);
+      setUsersList(usersRes.users);
+      setPendingRequests(pendingRes.requests);
+      setFeedback({
+        type: 'success',
+        message: `Approved ${req.fullName} as ${formatRoleLabel(role)}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to approve access request.',
+      });
+    } finally {
+      setBusyRequestId(null);
+    }
+  };
+
+  const handleConfirmRejectRequest = async () => {
+    if (!rejectTarget) return;
+    const target = rejectTarget;
+    setBusyRequestId(target.id);
+    setFeedback(null);
+    try {
+      await bhoomiApi.rejectPendingRequest(target.id);
+      const pendingRes = await bhoomiApi.getPendingRequests();
+      setPendingRequests(pendingRes.requests);
+      setRejectTarget(null);
+      setFeedback({
+        type: 'success',
+        message: `Rejected and deleted access request from ${target.fullName}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to reject access request.',
+      });
+    } finally {
+      setBusyRequestId(null);
     }
   };
 
@@ -598,6 +659,102 @@ export function SettingsPage() {
         </section>
       )}
 
+      {/* Administrator Pending Access Requests */}
+      {isAdmin && (
+        <section className="bg-white border border-[#DCE3E0] rounded-lg p-6 space-y-4">
+          <div className="pb-4 border-b border-[#E5EAE8] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0F1D2B]">
+                {t('settings.pendingRequestsHeading')}
+              </h3>
+              <p className="text-xs text-[#4B5B6B] mt-0.5">
+                {t('settings.pendingRequestsDesc')}
+              </p>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-[#4B5B6B] self-start sm:self-auto">
+              {pendingRequests.length}
+            </span>
+          </div>
+
+          {pendingRequests.length === 0 ? (
+            <p className="text-xs text-[#4B5B6B]">{t('settings.pendingEmpty')}</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-[#E5EAE8] text-xs font-medium text-[#4B5B6B]">
+                    <th className="py-2.5 px-3">{t('settings.pendingColName')}</th>
+                    <th className="py-2.5 px-3">{t('settings.pendingColEmail')}</th>
+                    <th className="py-2.5 px-3">{t('settings.pendingColDept')}</th>
+                    <th className="py-2.5 px-3">{t('settings.pendingColDate')}</th>
+                    <th className="py-2.5 px-3">{t('settings.pendingColRole')}</th>
+                    <th className="py-2.5 px-3 text-right">{t('settings.pendingColActions')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5EAE8]">
+                  {pendingRequests.map((req) => {
+                    const chosenRole = pendingRoleChoices[req.id] ?? 'officer';
+                    const isBusy = busyRequestId === req.id;
+                    return (
+                      <tr key={req.id}>
+                        <td className="py-2.5 px-3 text-xs font-semibold text-[#0F1D2B]">
+                          {req.fullName}
+                        </td>
+                        <td className="py-2.5 px-3 text-xs text-[#4B5B6B]">{req.email}</td>
+                        <td className="py-2.5 px-3 text-xs text-[#334155]">{req.department}</td>
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-xs text-[#4B5B6B] whitespace-nowrap">
+                          {formatDateTime(req.createdAt)}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <label htmlFor={`pending-role-${req.id}`} className="sr-only">
+                            {t('settings.pendingRoleForLabel', { name: req.fullName })}
+                          </label>
+                          <select
+                            id={`pending-role-${req.id}`}
+                            disabled={isBusy}
+                            value={chosenRole}
+                            onChange={(e) =>
+                              setPendingRoleChoices((prev) => ({
+                                ...prev,
+                                [req.id]: e.target.value as 'officer' | 'reviewer',
+                              }))
+                            }
+                            className="px-2 py-1 text-xs border border-[#CBD5E1] rounded bg-white text-[#0F1D2B]"
+                          >
+                            <option value="officer">{t('role.officer')}</option>
+                            <option value="reviewer">{t('role.reviewer')}</option>
+                          </select>
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleApproveRequest(req)}
+                              className="px-2.5 py-1 text-xs font-medium text-white bg-[#14533C] hover:bg-[#0F3F2D] rounded transition-colors disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {t('settings.approveBtn')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setRejectTarget(req)}
+                              className="px-2.5 py-1 text-xs font-medium text-[#B91C1C] bg-white border border-[#FECACA] hover:bg-[#FEF2F2] rounded transition-colors disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {t('settings.rejectBtn')}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Administrator User & Role Management */}
       {isAdmin && (
         <section className="bg-white border border-[#DCE3E0] rounded-lg p-6 space-y-6">
@@ -893,6 +1050,23 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+      <ConfirmDialog
+        open={rejectTarget !== null}
+        title={t('settings.confirmRejectTitle')}
+        message={
+          rejectTarget
+            ? t('settings.confirmRejectMessage', {
+                name: rejectTarget.fullName,
+                email: rejectTarget.email,
+              })
+            : ''
+        }
+        confirmLabel={t('settings.rejectBtn')}
+        confirmVariant="danger"
+        busy={rejectTarget !== null && busyRequestId === rejectTarget.id}
+        onConfirm={handleConfirmRejectRequest}
+        onCancel={() => setRejectTarget(null)}
+      />
     </div>
   );
 }

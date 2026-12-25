@@ -1,0 +1,14 @@
+SYNTHETIC LAND REVENUE EXTRACT
+CLEAN SCAN FIXTURE — NOT A REAL RECORD
+Owner Name: Sample Scan Beta
+Survey Number: SYN-180/2B
+Khasra Number: SYN-18/3
+Khata Number: KH-1802
+Total Area: 3.40 Acres
+Village: Testwadi
+Tehsil: North Block
+District: Demodist
+Land Type: Irrigated Agricultural
+Ownership Details: Joint Holding Synthetic
+Mutation Number: MUT-SYN-180
+Registration Number: REG-SYN-1802

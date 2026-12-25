@@ -1,0 +1,11 @@
+SYNTHETIC LAND REVENUE EXTRACT
+CLEAN SCAN FIXTURE — NOT A REAL RECORD
+Owner Name: Model Scan Epsilon
+Survey Number: SYN-210/3
+Khata Number: KH-2105
+Total Area: 0.75 Hectares
+Village: Greenfield
+Tehsil: South Block
+District: Testnagar
+Land Type: Unirrigated Agricultural
+Mutation Number: MUT-SYN-210

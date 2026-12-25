@@ -10,6 +10,7 @@ import test, { after, before } from 'node:test';
 import { eq } from 'drizzle-orm';
 import express from 'express';
 import sharp from 'sharp';
+import { getMinTessdataSizeBytes } from '../pipeline/tessdataManager.ts';
 import {
   createMigratedPGlitePool,
   type PGlitePoolAdapter,
@@ -138,6 +139,7 @@ after(async () => {
 test('GET /api/health reports missing tessdata languages when BHOOMI_TESSDATA_DIR is empty', async () => {
   const prevDir = process.env['BHOOMI_TESSDATA_DIR'];
   const emptyDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bhoomi-health-empty-'));
+  const populatedDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bhoomi-health-populated-'));
 
   try {
     process.env['BHOOMI_TESSDATA_DIR'] = emptyDir;
@@ -159,8 +161,16 @@ test('GET /api/health reports missing tessdata languages when BHOOMI_TESSDATA_DI
     assert.equal(missingBody.tessdata.languages.eng.available, false);
     assert.equal(missingBody.tessdata.languages.hin.available, false);
 
-    // Restore default tessdata dir where eng + hin exist
-    delete process.env['BHOOMI_TESSDATA_DIR'];
+    // Populate an isolated temp fixture dir with valid-sized eng + hin files
+    await fs.writeFile(
+      path.join(populatedDir, 'eng.traineddata'),
+      Buffer.alloc(getMinTessdataSizeBytes('eng'), 1),
+    );
+    await fs.writeFile(
+      path.join(populatedDir, 'hin.traineddata'),
+      Buffer.alloc(getMinTessdataSizeBytes('hin'), 1),
+    );
+    process.env['BHOOMI_TESSDATA_DIR'] = populatedDir;
     const okRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(okRes.status, 200);
     const okBody = (await okRes.json()) as {
@@ -174,6 +184,7 @@ test('GET /api/health reports missing tessdata languages when BHOOMI_TESSDATA_DI
     if (prevDir === undefined) delete process.env['BHOOMI_TESSDATA_DIR'];
     else process.env['BHOOMI_TESSDATA_DIR'] = prevDir;
     await fs.rm(emptyDir, { recursive: true, force: true });
+    await fs.rm(populatedDir, { recursive: true, force: true });
   }
 });
 

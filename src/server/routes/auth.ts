@@ -15,8 +15,12 @@ import {
   getAuthProvisioningStatus,
   logoutUserSession,
   resetLocalPasswordWithPasscode,
+  submitAccessRequest,
 } from '../services/authWorkflowService.ts';
-import { createLoginRateLimiter } from '../services/httpSecurity.ts';
+import {
+  createAccessRequestRateLimiter,
+  createLoginRateLimiter,
+} from '../services/httpSecurity.ts';
 import { z } from '../zodSetup.ts';
 
 export const bootstrapAdminSchema = z.object({
@@ -43,9 +47,19 @@ export const resetPasswordSchema = z.object({
   newPassword: z.string().min(8).max(128),
 });
 
+export const requestAccessSchema = z
+  .object({
+    name: z.string().trim().min(2).max(120),
+    email: z.string().trim().email().max(160),
+    department: z.string().trim().min(2).max(120),
+    password: z.string().min(8).max(128),
+  })
+  .strict();
+
 export function createAuthRouter(options: { storage: StorageProvider }): Router {
   const router = express.Router();
   const loginRateLimiter = createLoginRateLimiter();
+  const accessRequestRateLimiter = createAccessRequestRateLimiter();
 
   router.get('/auth/status', async (_req, res) => {
     try {
@@ -84,6 +98,30 @@ export function createAuthRouter(options: { storage: StorageProvider }): Router 
     }
   });
 
+  router.post('/auth/request-access', accessRequestRateLimiter, async (req, res) => {
+    if (req.body && typeof req.body === 'object' && 'role' in req.body) {
+      res.status(400).json({ error: 'Role cannot be specified when requesting access.' });
+      return;
+    }
+
+    const parsed = requestAccessSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error:
+          'Valid name, email, department, and password (at least 8 characters) are required.',
+      });
+      return;
+    }
+
+    try {
+      const result = await submitAccessRequest(parsed.data);
+      res.status(202).json({ ok: true, message: result.message });
+    } catch (error) {
+      console.error('Access request failed:', error);
+      res.status(500).json({ error: 'Unable to submit access request.' });
+    }
+  });
+
   router.post('/auth/login', loginRateLimiter, async (req, res) => {
     const parsed = loginSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -94,7 +132,10 @@ export function createAuthRouter(options: { storage: StorageProvider }): Router 
     try {
       const result = await authenticateWithPassword(parsed.data);
       if (!result.ok) {
-        res.status(result.status).json({ error: result.error });
+        res.status(result.status).json({
+          error: result.error,
+          ...(result.code ? { code: result.code } : {}),
+        });
         return;
       }
 

@@ -1,0 +1,6 @@
+SYNTHETIC EVALUATION FIXTURE — MULTI-LABEL ROWS
+Owner Name: Demo Holder Forty Seven    Land Type: Agricultural
+Survey Number: SYN-470/1    Khata Number: KH-4701    Khasra Number: SYN-47/3
+Total Area: 3.15 Hectares    Mutation Number: MUT-SYN-470
+Village: Samplepur    Taluka: Demo Taluka    District: Testnagar
+Ownership Details: Freehold (Synthetic)    Registration Number: REG-SYN-4701

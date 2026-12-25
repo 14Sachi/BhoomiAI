@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import sharp from 'sharp';
+import sharp, { type OutputInfo } from 'sharp';
 import type { DocumentType, PreprocessingMetadata } from '../types/bhoomi.ts';
 
 export interface PreprocessOutput {
@@ -99,14 +99,29 @@ async function estimateSkewDegrees(inputBuffer: Buffer): Promise<number> {
   let bestAngle = 0;
   let bestVariance = -1;
 
+  // Decode and downscale once instead of re-decoding the full image for every candidate angle
+  const baseSmall = await sharp(inputBuffer)
+    .rotate()
+    .grayscale()
+    .resize({ width: 320, withoutEnlargement: true })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
   for (const angle of candidateAngles) {
-    const { data, info } = await sharp(inputBuffer)
-      .rotate()
-      .grayscale()
-      .resize({ width: 320, withoutEnlargement: true })
-      .rotate(angle, { background: { r: 255, g: 255, b: 255, alpha: 1 } })
-      .raw()
-      .toBuffer({ resolveWithObject: true });
+    const { data, info } =
+      angle === 0
+        ? baseSmall
+        : await sharp(baseSmall.data, {
+            raw: {
+              width: baseSmall.info.width,
+              height: baseSmall.info.height,
+              channels: baseSmall.info.channels,
+            },
+          })
+            .rotate(angle, { background: { r: 255, g: 255, b: 255, alpha: 1 } })
+            .grayscale()
+            .raw()
+            .toBuffer({ resolveWithObject: true });
 
     const thresh = computeOtsuThreshold(data);
     const rowSums = new Float64Array(info.height);
@@ -212,59 +227,115 @@ export async function preprocessImageBuffer(
     operations.push(`deskew_correction_${estimatedSkewDeg}deg`);
   }
 
-  // 3. Gentle noise reduction (apply median only when not severely small/blurry to avoid erasing thin strokes)
+  // Materialize raw pixels between full-frame histogram/convolution passes so libvips does
+  // not re-evaluate upstream median/normalize filters repeatedly across overlapping tiles.
   if (!isUnclear || origWidth >= 900) {
     pipeline = pipeline.median(3);
     operations.push('median_noise_reduction_3x3');
   }
+  const stage1Raw = await pipeline.grayscale().raw().toBuffer({ resolveWithObject: true });
+  let stagePipeline = sharp(stage1Raw.data, {
+    raw: {
+      width: stage1Raw.info.width,
+      height: stage1Raw.info.height,
+      channels: stage1Raw.info.channels,
+    },
+  });
 
   // 4. Illumination & contrast recovery (stretch ink to pure black and paper to pure white)
   if (meanLum < 95) {
     // Underexposed/dark scan: lift midtones then percentile-normalize
-    pipeline = pipeline.gamma(1.7).normalize({ lower: 1, upper: 96 });
+    stagePipeline = stagePipeline.gamma(1.7).normalize({ lower: 1, upper: 96 });
     operations.push('gamma_brightening_1.7', 'percentile_contrast_normalization');
   } else if (meanLum > 230 || contrastStd < 42) {
     // Faded / washed-out / low-contrast scan: clip darkest 0.5% to black and brightest 95% to white
-    pipeline = pipeline.normalize({ lower: 0.5, upper: 95 });
+    stagePipeline = stagePipeline.normalize({ lower: 0.5, upper: 95 });
     operations.push('faded_ink_percentile_stretch');
   } else {
-    pipeline = pipeline.normalize({ lower: 1, upper: 98 });
+    stagePipeline = stagePipeline.normalize({ lower: 1, upper: 98 });
     operations.push('histogram_normalization');
   }
+  const stage2Raw = await stagePipeline.grayscale().raw().toBuffer({ resolveWithObject: true });
 
   // 5. Edge restoration / deblurring (unsharp mask tuned for printed text strokes)
+  // Keep explicit .grayscale() after sharpen() so libvips stays single-channel b-w.
+  let finalRaw: { data: Buffer; info: OutputInfo };
   if (isUnclear) {
-    pipeline = pipeline
+    const sharpenedRaw = await sharp(stage2Raw.data, {
+      raw: {
+        width: stage2Raw.info.width,
+        height: stage2Raw.info.height,
+        channels: stage2Raw.info.channels,
+      },
+    })
       .sharpen({ sigma: 1.6, m1: 0.8, m2: 2.2 })
-      .normalize({ lower: 0.5, upper: 96 });
+      .grayscale()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    finalRaw = await sharp(sharpenedRaw.data, {
+      raw: {
+        width: sharpenedRaw.info.width,
+        height: sharpenedRaw.info.height,
+        channels: sharpenedRaw.info.channels,
+      },
+    })
+      .normalize({ lower: 0.5, upper: 96 })
+      .grayscale()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
     operations.push('deblur_unsharp_mask_strong', 'post_deblur_white_balance');
   } else {
-    pipeline = pipeline.sharpen({ sigma: 1.0 });
+    finalRaw = await sharp(stage2Raw.data, {
+      raw: {
+        width: stage2Raw.info.width,
+        height: stage2Raw.info.height,
+        channels: stage2Raw.info.channels,
+      },
+    })
+      .sharpen({ sigma: 1.0 })
+      .grayscale()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
     operations.push('unsharp_mask_sharpening');
   }
 
+  const finalSharpInput = () =>
+    sharp(finalRaw.data, {
+      raw: {
+        width: finalRaw.info.width,
+        height: finalRaw.info.height,
+        channels: finalRaw.info.channels,
+      },
+    });
+
   const processedFilename = `${outputBasename}-processed.png`;
   const processedFilePath = processedDir ? path.join(processedDir, processedFilename) : null;
-  const enhancedBuffer = await pipeline.png({ compressionLevel: 6 }).toBuffer();
+  const enhancedBuffer = await finalSharpInput().png({ compressionLevel: 6 }).toBuffer();
   if (processedFilePath) {
     await fs.writeFile(processedFilePath, enhancedBuffer);
   }
-  const outMeta = await sharp(enhancedBuffer).metadata();
 
   // 6. Generate secondary Otsu adaptive-binarized variant for dual-pass OCR on unclear/low-contrast images
   let secondaryBinarizedPath: string | null = null;
   let secondaryBinarizedBuffer: Buffer | null = null;
   if (isUnclear || contrastStd < 58) {
-    const rawGray = await sharp(enhancedBuffer).grayscale().raw().toBuffer();
-    const outStats = await sharp(enhancedBuffer).stats();
-    const outMean = outStats.channels[0]?.mean ?? 220;
-    const outStd = outStats.channels[0]?.stdev ?? 35;
+    const rawGray = finalRaw.data;
+    const pixelCount = rawGray.length;
+    let sum = 0;
+    let sumSq = 0;
+    for (let i = 0; i < pixelCount; i++) {
+      const v = rawGray[i];
+      sum += v;
+      sumSq += v * v;
+    }
+    const outMean = pixelCount > 0 ? sum / pixelCount : 220;
+    const outStd = pixelCount > 0 ? Math.sqrt(Math.max(0, sumSq / pixelCount - outMean * outMean)) : 35;
     let otsu = computeOtsuThreshold(rawGray);
     // Paper-preserving guard: never threshold above paper background mean
     if (outMean > 170 && otsu > outMean - Math.max(12, outStd * 0.4)) {
       otsu = Math.max(80, Math.round(outMean - Math.max(18, outStd * 0.7)));
     }
-    secondaryBinarizedBuffer = await sharp(enhancedBuffer)
+    secondaryBinarizedBuffer = await finalSharpInput()
       .threshold(otsu)
       .png({ compressionLevel: 6 })
       .toBuffer();
@@ -287,8 +358,8 @@ export async function preprocessImageBuffer(
       engine: 'sharp-libvips-cv (adaptive clear/unclear restoration profile)',
       originalWidth: origWidth,
       originalHeight: origHeight,
-      processedWidth: outMeta.width ?? origWidth,
-      processedHeight: outMeta.height ?? origHeight,
+      processedWidth: finalRaw.info.width ?? origWidth,
+      processedHeight: finalRaw.info.height ?? origHeight,
       meanLuminanceBefore: meanLum,
       contrastStdBefore: contrastStd,
       sharpnessScore,

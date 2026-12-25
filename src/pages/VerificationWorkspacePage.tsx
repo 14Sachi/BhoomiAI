@@ -45,6 +45,7 @@ export function VerificationWorkspacePage() {
   const [formValues, setFormValues] = useState<Record<LandFieldName, string>>(
     {} as Record<LandFieldName, string>,
   );
+  const [ownerRelationValue, setOwnerRelationValue] = useState('');
   const [buyerNameValue, setBuyerNameValue] = useState('');
   const [notes, setNotes] = useState('');
   const [activeTab, setActiveTab] = useState<InspectorTab>('original');
@@ -82,6 +83,7 @@ export function VerificationWorkspacePage() {
         }
       }
       setFormValues(nextValues);
+      setOwnerRelationValue(rec.ownerRelation || '');
       setBuyerNameValue(rec.buyerName || '');
 
       try {
@@ -131,6 +133,10 @@ export function VerificationWorkspacePage() {
         const trimmed = (formValues[name] || '').trim();
         payload[name] = trimmed === '' ? null : trimmed;
       }
+      const trimmedRelation = ownerRelationValue.trim();
+      if ((trimmedRelation || null) !== (record.ownerRelation || null)) {
+        payload.ownerRelation = trimmedRelation === '' ? null : trimmedRelation;
+      }
       const trimmedBuyer = buyerNameValue.trim();
       if ((trimmedBuyer || null) !== (record.buyerName || null)) {
         payload.buyerName = trimmedBuyer === '' ? null : trimmedBuyer;
@@ -163,6 +169,10 @@ export function VerificationWorkspacePage() {
       for (const name of LAND_FIELD_ORDER) {
         const trimmed = (formValues[name] || '').trim();
         payload[name] = trimmed === '' ? null : trimmed;
+      }
+      const trimmedRelation = ownerRelationValue.trim();
+      if ((trimmedRelation || null) !== (record.ownerRelation || null)) {
+        payload.ownerRelation = trimmedRelation === '' ? null : trimmedRelation;
       }
       const trimmedBuyer = buyerNameValue.trim();
       if ((trimmedBuyer || null) !== (record.buyerName || null)) {
@@ -679,6 +689,11 @@ export function VerificationWorkspacePage() {
                         )}
                       </label>
                       <span className="font-mono tabular-nums text-[11px] text-[#4B5B6B]">
+                        {meta?.source === 'llm' && (
+                          <span className="mr-1.5 text-[10px] uppercase text-[#1E40AF] border border-[#BFDBFE] bg-[#EFF6FF] px-1 py-0.5 rounded">
+                            LLM
+                          </span>
+                        )}
                         {meta?.status === 'corrected'
                           ? 'Corrected · 100%'
                           : meta?.status === 'not_found'
@@ -703,17 +718,48 @@ export function VerificationWorkspacePage() {
                           : 'border-[#CBD5E1] focus:border-[#14533C]'
                       }`}
                     />
-                    {meta?.sourceSnippet && (
+                    {(meta?.sourceSnippet ||
+                      (meta?.evidenceStart != null && meta?.evidenceEnd != null)) && (
                       <p
                         className="text-[11px] text-[#4B5B6B] truncate font-mono"
-                        title={meta.sourceSnippet}
+                        title={meta?.sourceSnippet ?? undefined}
                       >
-                        Source: {meta.sourceSnippet}
+                        {meta?.sourceSnippet ? `Source: ${meta.sourceSnippet}` : 'Evidence'}
+                        {meta?.evidenceStart != null && meta?.evidenceEnd != null && (
+                          <span className="ml-1.5 text-[#526271] tabular-nums">
+                            (chars {meta.evidenceStart}–{meta.evidenceEnd})
+                          </span>
+                        )}
                       </p>
                     )}
                   </div>
                 );
               })}
+              {(record.ownerRelation || record.documentKindHint === 'sale_deed') && (
+                <div className="sm:col-span-2 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="field-ownerRelation"
+                      className="text-xs font-medium text-[#334155]"
+                    >
+                      Owner / Seller Relation
+                    </label>
+                    <span className="font-mono tabular-nums text-[11px] text-[#4B5B6B]">
+                      {record.ownerRelation ? 'Extracted' : t('common.notFound')}
+                    </span>
+                  </div>
+                  <input
+                    id="field-ownerRelation"
+                    type="text"
+                    value={ownerRelationValue}
+                    onChange={(e) => setOwnerRelationValue(e.target.value)}
+                    placeholder={
+                      !ownerRelationValue.trim() ? t('workspace.missingPlaceholder') : undefined
+                    }
+                    className="w-full px-3 py-2 text-sm rounded-md border border-[#CBD5E1] focus:border-[#14533C] bg-white text-[#0F1D2B]"
+                  />
+                </div>
+              )}
               {(record.buyerName || record.buyerField || record.documentKindHint === 'sale_deed') && (
                 <div className="sm:col-span-2 space-y-1">
                   <div className="flex items-center justify-between gap-2">
@@ -724,10 +770,17 @@ export function VerificationWorkspacePage() {
                       Buyer / Purchaser
                     </label>
                     <span className="font-mono tabular-nums text-[11px] text-[#4B5B6B]">
+                      {record.buyerField?.source === 'llm' && (
+                        <span className="mr-1.5 text-[10px] uppercase text-[#1E40AF] border border-[#BFDBFE] bg-[#EFF6FF] px-1 py-0.5 rounded">
+                          LLM
+                        </span>
+                      )}
                       {record.buyerField?.status === 'corrected'
                         ? 'Corrected · 100%'
                         : record.buyerField?.status === 'not_found' || !record.buyerField
-                          ? t('common.notFound')
+                          ? record.buyerName
+                            ? 'Extracted'
+                            : t('common.notFound')
                           : `${Math.round(record.buyerField.confidence)}%`}
                     </span>
                   </div>
@@ -739,12 +792,22 @@ export function VerificationWorkspacePage() {
                     placeholder={!buyerNameValue.trim() ? t('workspace.missingPlaceholder') : undefined}
                     className="w-full px-3 py-2 text-sm rounded-md border border-[#CBD5E1] focus:border-[#14533C] bg-white text-[#0F1D2B]"
                   />
-                  {record.buyerField?.sourceSnippet && (
+                  {(record.buyerField?.sourceSnippet ||
+                    (record.buyerField?.evidenceStart != null &&
+                      record.buyerField?.evidenceEnd != null)) && (
                     <p
                       className="text-[11px] text-[#4B5B6B] truncate font-mono"
-                      title={record.buyerField.sourceSnippet}
+                      title={record.buyerField?.sourceSnippet ?? undefined}
                     >
-                      Source: {record.buyerField.sourceSnippet}
+                      {record.buyerField?.sourceSnippet
+                        ? `Source: ${record.buyerField.sourceSnippet}`
+                        : 'Evidence'}
+                      {record.buyerField?.evidenceStart != null &&
+                        record.buyerField?.evidenceEnd != null && (
+                          <span className="ml-1.5 text-[#526271] tabular-nums">
+                            (chars {record.buyerField.evidenceStart}–{record.buyerField.evidenceEnd})
+                          </span>
+                        )}
                     </p>
                   )}
                 </div>

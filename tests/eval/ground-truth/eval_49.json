@@ -1,0 +1,29 @@
+{
+  "id": "eval_49",
+  "documentFile": "docs/eval_49.txt",
+  "referenceTextFile": "reference-text/eval_49.txt",
+  "documentType": "plain_text",
+  "documentKind": "land_record_extract",
+  "layout": "multi_label_line",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Hindi extract with 2-3 Devanagari labels per line separated by 4 spaces.",
+  "fields": {
+    "ownerName": "नमूना धारक उनचास",
+    "surveyNumber": "490/2",
+    "khasraNumber": "49/1",
+    "khataNumber": "4901",
+    "area": "1.95",
+    "areaUnit": "Hectare",
+    "village": "नमूनाग्राम",
+    "tehsil": "परीक्षण तहसील",
+    "district": "नमूनानगर",
+    "landType": "Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": "नाम-SYN-49",
+    "registrationNumber": "निब-SYN-4901"
+  }
+}

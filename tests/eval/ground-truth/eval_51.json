@@ -1,0 +1,29 @@
+{
+  "id": "eval_51",
+  "documentFile": "docs/eval_51.txt",
+  "referenceTextFile": "reference-text/eval_51.txt",
+  "documentType": "plain_text",
+  "documentKind": "land_record_extract",
+  "layout": "stamp_paper_noise",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "holdout",
+  "notes": "English e-stamp certificate header clutter preceding a labeled extract (includes colon in Registration Time: 10:30).",
+  "fields": {
+    "ownerName": "Demo Stamp Holder Fifty One",
+    "surveyNumber": "SYN-510/1",
+    "khasraNumber": null,
+    "khataNumber": "KH-5101",
+    "area": "1.60",
+    "areaUnit": "Hectare",
+    "village": "Stamppur",
+    "tehsil": "Demo Tehsil",
+    "district": "Testnagar",
+    "landType": "Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-5101"
+  }
+}

@@ -118,6 +118,16 @@ export const enMessages = {
   'auth.backToSignIn': 'Back to Sign In',
   'auth.resetMismatchError': 'New password and confirmation do not match.',
   'auth.resetSuccess': 'Password updated and previous sessions revoked. Please sign in with your new password.',
+  'auth.requestAccessLink': 'Request access',
+  'auth.newOfficerPrompt': 'New officer?',
+  'auth.formHeadingRequest': 'Request Account Access',
+  'auth.formSubRequest': 'Submit your details for administrator review. You can sign in after an administrator approves your account and assigns a role.',
+  'auth.requestPasswordLabel': 'Password (minimum 8 characters)',
+  'auth.confirmRequestPasswordLabel': 'Confirm Password',
+  'auth.submitRequestAccess': 'Submit Access Request',
+  'auth.submittingRequest': 'Submitting...',
+  'auth.requestMismatchError': 'Password and confirmation do not match.',
+  'auth.pendingHeading': 'Account Pending Administrator Approval',
 
   // Dashboard Page
   'dashboard.title': 'Operations Overview',
@@ -355,6 +365,20 @@ export const enMessages = {
   'settings.userDeptLabel': 'Department',
   'settings.createUserBtn': 'Create User',
   'settings.roleForUserLabel': 'Role for {name}',
+  'settings.pendingRequestsHeading': 'Pending Requests',
+  'settings.pendingRequestsDesc': 'Review new officer account requests. Approving assigns Verification Officer or Reviewer access; Administrator promotion remains a separate action below.',
+  'settings.pendingEmpty': 'No pending access requests.',
+  'settings.pendingColName': 'Name',
+  'settings.pendingColEmail': 'Email',
+  'settings.pendingColDept': 'Department',
+  'settings.pendingColDate': 'Requested',
+  'settings.pendingColRole': 'Assign Role',
+  'settings.pendingColActions': 'Actions',
+  'settings.approveBtn': 'Approve',
+  'settings.rejectBtn': 'Reject',
+  'settings.confirmRejectTitle': 'Reject Access Request',
+  'settings.confirmRejectMessage': 'Permanently delete the access request from {name} ({email})? This action is recorded in the audit log.',
+  'settings.pendingRoleForLabel': 'Approval role for {name}',
 } as const;
 
 export type TranslationKey = keyof typeof enMessages;

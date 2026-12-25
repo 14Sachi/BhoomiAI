@@ -1,0 +1,31 @@
+{
+  "id": "eval_41",
+  "documentFile": "docs/eval_41.png",
+  "referenceTextFile": "reference-text/eval_41.txt",
+  "documentType": "scanned_image",
+  "documentKind": "sale_deed",
+  "layout": "english_narrative_deed",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "degraded_scan",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Degraded PNG scan of an English narrative sale deed.",
+  "fields": {
+    "ownerName": "SURESH TEST FIVE",
+    "surveyNumber": "SYN-410/3",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "180.50",
+    "areaUnit": "Sq. Meter",
+    "village": "Olddeedwadi",
+    "tehsil": "Demo Tehsil",
+    "district": "Mockpur",
+    "landType": null,
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-4105"
+  },
+  "buyerName": "REKHA DEMO FIVE",
+  "ownerRelation": "S/o B. TEST"
+}

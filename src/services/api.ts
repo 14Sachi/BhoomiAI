@@ -8,6 +8,7 @@ import type {
   LandRecordDetail,
   LandRecordSummary,
   OcrFailureReason,
+  PendingAccessRequest,
   PipelineStageRecord,
   SystemValidationSettings,
   UserRole,
@@ -107,6 +108,14 @@ export const bhoomiApi = {
         missing: string[];
         languages: Record<string, { available: boolean; sizeBytes: number }>;
       };
+      ollama?: {
+        configured: boolean;
+        reachable: boolean;
+        status: 'unconfigured' | 'ready' | 'degraded' | 'unreachable' | 'blocked_non_localhost';
+        model: string | null;
+        modelInstalled?: boolean;
+        error?: string | null;
+      };
       timestamp: string;
     }>('/api/health', { skipAuth: true }),
 
@@ -131,6 +140,18 @@ export const bhoomiApi = {
 
   login: (payload: { email: string; password: string }) =>
     apiRequest<{ user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      skipAuth: true,
+    }),
+
+  requestAccess: (payload: {
+    name: string;
+    email: string;
+    department: string;
+    password: string;
+  }) =>
+    apiRequest<{ ok: boolean; message: string }>('/api/auth/request-access', {
       method: 'POST',
       body: JSON.stringify(payload),
       skipAuth: true,
@@ -419,6 +440,20 @@ export const bhoomiApi = {
   },
 
   getUsers: () => apiRequest<{ users: AuthUser[] }>('/api/users'),
+
+  getPendingRequests: () =>
+    apiRequest<{ requests: PendingAccessRequest[] }>('/api/users/pending'),
+
+  approvePendingRequest: (id: number, role: 'officer' | 'reviewer') =>
+    apiRequest<{ user: AuthUser }>(`/api/users/pending/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ role }),
+    }),
+
+  rejectPendingRequest: (id: number) =>
+    apiRequest<{ ok: boolean; id: number }>(`/api/users/pending/${id}`, {
+      method: 'DELETE',
+    }),
 
   createUser: (payload: {
     email: string;

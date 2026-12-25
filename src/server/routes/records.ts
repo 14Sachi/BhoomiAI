@@ -1,5 +1,6 @@
 import '../zodSetup.ts';
 import express, { type Router } from 'express';
+import { sanitizeLogMessage } from '../../pipeline/piiRedaction.ts';
 import { requireAuth, requireRole, type AuthRequest } from '../authService.ts';
 import {
   applyRecordFieldCorrections,
@@ -34,7 +35,7 @@ export function createRecordsRouter(): Router {
       const metrics = await buildDashboardMetrics();
       res.json(metrics);
     } catch (error) {
-      console.error('Dashboard aggregation failed:', error);
+      console.error('Dashboard aggregation failed:', sanitizeLogMessage(error));
       res.status(500).json({ error: 'Failed to load dashboard metrics.' });
     }
   });
@@ -68,7 +69,7 @@ export function createRecordsRouter(): Router {
 
       res.json(result);
     } catch (error) {
-      console.error('Failed to query land records:', error);
+      console.error('Failed to query land records:', sanitizeLogMessage(error));
       res.status(500).json({ error: 'Failed to retrieve land records.' });
     }
   });
@@ -89,7 +90,7 @@ export function createRecordsRouter(): Router {
 
       res.json({ record });
     } catch (error) {
-      console.error('Failed to fetch record details:', error);
+      console.error('Failed to fetch record details:', sanitizeLogMessage(error));
       res.status(500).json({ error: 'Failed to retrieve land record details.' });
     }
   });
@@ -130,7 +131,7 @@ export function createRecordsRouter(): Router {
 
         res.json({ ok: true, modifiedFields: result.modifiedFields });
       } catch (error) {
-        console.error('Failed to save corrections:', error);
+        console.error('Failed to save corrections:', sanitizeLogMessage(error));
         res.status(500).json({ error: 'Failed to save record corrections.' });
       }
     },

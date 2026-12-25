@@ -52,7 +52,7 @@ export function assessConfidenceAndRoute(
   validationStatus: ValidationStatus,
   hasDuplicateRisk: boolean,
   settings: SystemValidationSettings = DEFAULT_VALIDATION_SETTINGS,
-  options?: { forceLowTier?: boolean; documentKind?: DocumentKindHint },
+  options?: { forceLowTier?: boolean; usedLlm?: boolean; documentKind?: DocumentKindHint },
 ): ConfidenceRoutingDecision {
   const coreFields = extractedFields.filter((f) => f.fieldName !== 'buyerName');
   const byName = new Map(coreFields.map((f) => [f.fieldName, f]));
@@ -100,16 +100,18 @@ export function assessConfidenceAndRoute(
     confidenceTier = 'medium';
   }
 
-  // Honest tier caps: validation failure or degraded OCR language caps at 'low'; any missing required field caps at 'medium'.
+  // Honest tier caps: validation failure or degraded OCR language caps at 'low';
+  // missing required fields or LLM-assisted extraction caps at 'medium'.
   if (validationStatus === 'failed' || options?.forceLowTier) {
     confidenceTier = 'low';
-  } else if (missingRequiredFields.length > 0 && confidenceTier === 'high') {
+  } else if ((missingRequiredFields.length > 0 || options?.usedLlm) && confidenceTier === 'high') {
     confidenceTier = 'medium';
   }
 
-  // High-confidence records enter `auto_processed` ONLY when complete, validation passed, and zero duplicate risk
+  // High-confidence records enter `auto_processed` ONLY when complete, validation passed, zero duplicate risk, and no LLM fallback used
   if (
     settings.enableAutoProcessing &&
+    !options?.usedLlm &&
     confidenceTier === 'high' &&
     validationStatus === 'passed' &&
     missingRequiredFields.length === 0 &&
@@ -147,6 +149,9 @@ export function assessConfidenceAndRoute(
   }
   if (options?.forceLowTier) {
     reasons.push('OCR degraded due to unavailable language data (confidence tier capped at low)');
+  }
+  if (options?.usedLlm) {
+    reasons.push('one or more fields were filled by the local LLM tier (confidence tier capped at medium; manual review required)');
   }
   if (!settings.enableAutoProcessing) {
     reasons.push('automatic processing is disabled in system settings');

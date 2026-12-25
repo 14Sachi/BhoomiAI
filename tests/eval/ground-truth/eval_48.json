@@ -1,0 +1,29 @@
+{
+  "id": "eval_48",
+  "documentFile": "docs/eval_48.png",
+  "referenceTextFile": "reference-text/eval_48.txt",
+  "documentType": "scanned_image",
+  "documentKind": "land_record_extract",
+  "layout": "multi_label_line",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "clean_scan",
+  "variant": "tricky",
+  "split": "holdout",
+  "notes": "Clean PNG scan with two labeled fields per line separated by spaces.",
+  "fields": {
+    "ownerName": "Sample Holder Forty Eight",
+    "surveyNumber": "SYN-480/2",
+    "khasraNumber": "SYN-48/4",
+    "khataNumber": "KH-4802",
+    "area": "2.25",
+    "areaUnit": "Acre",
+    "village": "Testwadi",
+    "tehsil": "North Block",
+    "district": "Mockpur",
+    "landType": "Irrigated Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-4802"
+  }
+}

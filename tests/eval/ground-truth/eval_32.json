@@ -1,7 +1,10 @@
 {
   "id": "eval_32",
   "documentFile": "docs/eval_32.png",
+  "referenceTextFile": "reference-text/eval_32.txt",
   "documentType": "scanned_image",
+  "documentKind": "land_record_extract",
+  "layout": "standard_extract",
   "languageHint": "hin",
   "script": "devanagari",
   "quality": "degraded_scan",

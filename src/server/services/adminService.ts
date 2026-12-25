@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
 import { recordAuditLog } from '../../pipeline/orchestrator.ts';
 import type { UserRole } from '../../types/bhoomi.ts';
-import { hashPassword, serializeUser } from '../authService.ts';
+import { hashPassword, PENDING_USER_ROLE, serializeUser } from '../authService.ts';
 import {
+  approvePendingAccessRequest,
   createLocalUser,
+  deletePendingAccessRequest,
   findAdminUserByEmail,
   findAdminUserById,
+  listPendingAccessRequests,
   listUsersOrderedById,
   queryAuditLogsPage,
   updateUserById,
@@ -61,6 +64,76 @@ export async function listSerializedUsers() {
   return rows.map(serializeUser);
 }
 
+export async function listPendingRequests() {
+  const rows = await listPendingAccessRequests();
+  return rows.map((row) => ({
+    id: row.id,
+    fullName: row.fullName,
+    email: row.email,
+    department: row.department,
+    createdAt: row.createdAt.toISOString(),
+  }));
+}
+
+export async function approveAccessRequest(params: {
+  targetId: number;
+  role: 'officer' | 'reviewer';
+  actor: { id: number; fullName: string };
+}) {
+  const updated = await approvePendingAccessRequest(params.targetId, params.role);
+  if (!updated) {
+    return {
+      ok: false as const,
+      status: 404 as const,
+      error: 'Pending access request not found.',
+    };
+  }
+
+  await recordAuditLog({
+    actorUserId: params.actor.id,
+    actorLabel: `${params.actor.fullName} (administrator)`,
+    action: 'access_request_approved',
+    entityType: 'user',
+    entityId: updated.id,
+    details: {
+      email: updated.email,
+      assignedRole: updated.role,
+      department: updated.department,
+    },
+  });
+
+  return { ok: true as const, user: serializeUser(updated) };
+}
+
+export async function rejectAccessRequest(params: {
+  targetId: number;
+  actor: { id: number; fullName: string };
+}) {
+  const deleted = await deletePendingAccessRequest(params.targetId);
+  if (!deleted) {
+    return {
+      ok: false as const,
+      status: 404 as const,
+      error: 'Pending access request not found.',
+    };
+  }
+
+  await recordAuditLog({
+    actorUserId: params.actor.id,
+    actorLabel: `${params.actor.fullName} (administrator)`,
+    action: 'access_request_rejected',
+    entityType: 'user',
+    entityId: deleted.id,
+    details: {
+      email: deleted.email,
+      fullName: deleted.fullName,
+      department: deleted.department,
+    },
+  });
+
+  return { ok: true as const, id: deleted.id };
+}
+
 export async function provisionLocalUser(params: {
   email: string;
   fullName: string;
@@ -113,21 +186,27 @@ export async function updateManagedUser(params: {
     };
   }
 
+  const existing = await findAdminUserById(params.targetId);
+  if (!existing) {
+    return { ok: false as const, status: 404 as const, error: 'User not found.' };
+  }
+  if (existing.role === PENDING_USER_ROLE) {
+    return {
+      ok: false as const,
+      status: 400 as const,
+      error: 'Pending access requests must be approved or rejected from the Pending requests list.',
+    };
+  }
+
   const revokeTokens = params.isActive === false || params.password !== undefined;
   const passwordHash = params.password ? await hashPassword(params.password) : undefined;
 
-  if (params.password !== undefined) {
-    const existing = await findAdminUserById(params.targetId);
-    if (!existing) {
-      return { ok: false as const, status: 404 as const, error: 'User not found.' };
-    }
-    if (existing.authProvider !== 'local') {
-      return {
-        ok: false as const,
-        status: 400 as const,
-        error: 'Password resets are only supported for local accounts.',
-      };
-    }
+  if (params.password !== undefined && existing.authProvider !== 'local') {
+    return {
+      ok: false as const,
+      status: 400 as const,
+      error: 'Password resets are only supported for local accounts.',
+    };
   }
 
   const updated = await updateUserById(params.targetId, {

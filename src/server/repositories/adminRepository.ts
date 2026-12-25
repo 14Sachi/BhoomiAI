@@ -1,7 +1,8 @@
-import { and, asc, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import { auditLogs, users } from '../../db/schema.ts';
 import type { UserRole } from '../../types/bhoomi.ts';
+import { PENDING_USER_ROLE } from '../authService.ts';
 
 export async function listAuditLogs(params: {
   actionFilter: string;
@@ -86,7 +87,67 @@ export async function queryAuditLogsPage(params: {
 }
 
 export async function listUsersOrderedById() {
-  return db.select().from(users).orderBy(asc(users.id));
+  return db
+    .select()
+    .from(users)
+    .where(ne(users.role, PENDING_USER_ROLE))
+    .orderBy(asc(users.id));
+}
+
+export async function listPendingAccessRequests() {
+  return db
+    .select({
+      id: users.id,
+      fullName: users.fullName,
+      email: users.email,
+      department: users.department,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .where(and(eq(users.isActive, false), eq(users.role, PENDING_USER_ROLE)))
+    .orderBy(asc(users.createdAt), asc(users.id));
+}
+
+export async function approvePendingAccessRequest(
+  targetId: number,
+  role: 'officer' | 'reviewer',
+) {
+  const [updated] = await db
+    .update(users)
+    .set({
+      role,
+      isActive: true,
+      tokenVersion: sql`${users.tokenVersion} + 1`,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(users.id, targetId),
+        eq(users.isActive, false),
+        eq(users.role, PENDING_USER_ROLE),
+      ),
+    )
+    .returning();
+  return updated ?? null;
+}
+
+export async function deletePendingAccessRequest(targetId: number) {
+  const [deleted] = await db
+    .delete(users)
+    .where(
+      and(
+        eq(users.id, targetId),
+        eq(users.isActive, false),
+        eq(users.role, PENDING_USER_ROLE),
+      ),
+    )
+    .returning({
+      id: users.id,
+      fullName: users.fullName,
+      email: users.email,
+      department: users.department,
+    });
+  return deleted ?? null;
 }
 
 export async function findAdminUserByEmail(email: string) {

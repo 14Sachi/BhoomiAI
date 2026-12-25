@@ -2,6 +2,7 @@ import { computeExtractionMetrics } from '../../pipeline/confidenceDisplay.ts';
 import { resolveDocumentKindHint } from '../../pipeline/documentKind.ts';
 import { parseOcrFailureReason, stripOcrFailureTag } from '../../pipeline/ocrFailure.ts';
 import { recordAuditLog, revalidateStoredLandRecord } from '../../pipeline/orchestrator.ts';
+import { stripSensitiveIds } from '../../pipeline/piiRedaction.ts';
 import { LAND_FIELD_ORDER, type LandFieldName } from '../../types/bhoomi.ts';
 import {
   findBuyerNameByRecordId,
@@ -197,7 +198,8 @@ export async function listLandRecords(params: {
         documentKindHint,
         mimeType: doc.mimeType,
         ownerName: record.ownerName,
-        buyerName: buyerNameMap.get(record.id) ?? null,
+        ownerRelation: record.ownerRelation ?? null,
+        buyerName: record.buyerName ?? buyerNameMap.get(record.id) ?? null,
         surveyNumber: record.surveyNumber,
         khasraNumber: record.khasraNumber,
         khataNumber: record.khataNumber,
@@ -256,6 +258,9 @@ export async function getLandRecordDetails(id: number) {
         confidence: 0,
         sourceSnippet: null,
         extractionMethod: 'not_found',
+        extractionSource: null,
+        evidenceStart: null,
+        evidenceEnd: null,
       }
     );
   });
@@ -274,7 +279,8 @@ export async function getLandRecordDetails(id: number) {
     documentKindHint,
     mimeType: row.doc.mimeType,
     ownerName: row.record.ownerName,
-    buyerName,
+    ownerRelation: row.record.ownerRelation ?? null,
+    buyerName: row.record.buyerName ?? buyerName,
     surveyNumber: row.record.surveyNumber,
     khasraNumber: row.record.khasraNumber,
     khataNumber: row.record.khataNumber,
@@ -334,6 +340,14 @@ export async function getLandRecordDetails(id: number) {
           confidence: buyerRow.confidence,
           sourceSnippet: buyerRow.sourceSnippet,
           extractionMethod: buyerRow.extractionMethod,
+          source:
+            buyerRow.extractionSource === 'rules' ||
+            buyerRow.extractionSource === 'llm' ||
+            buyerRow.extractionSource === 'vision'
+              ? buyerRow.extractionSource
+              : null,
+          evidenceStart: buyerRow.evidenceStart,
+          evidenceEnd: buyerRow.evidenceEnd,
         }
       : null,
     ocr: ocr
@@ -360,6 +374,14 @@ export async function getLandRecordDetails(id: number) {
       confidence: f.confidence,
       sourceSnippet: f.sourceSnippet,
       extractionMethod: f.extractionMethod,
+      source:
+        f.extractionSource === 'rules' ||
+        f.extractionSource === 'llm' ||
+        f.extractionSource === 'vision'
+          ? f.extractionSource
+          : null,
+      evidenceStart: f.evidenceStart,
+      evidenceEnd: f.evidenceEnd,
     })),
     validationIssues: issueRows.map((i) => ({
       id: i.id,
@@ -413,10 +435,20 @@ export async function applyRecordFieldCorrections(params: {
 
   const allowedFields = new Set<string>(LAND_FIELD_ORDER);
   for (const [key, rawVal] of Object.entries(params.fields)) {
+    if (key === 'ownerRelation') {
+      const cleanedRel = rawVal !== null ? stripSensitiveIds(rawVal) : null;
+      const beforeRel = existing.ownerRelation ?? null;
+      if (beforeRel !== cleanedRel) {
+        updates.ownerRelation = cleanedRel;
+        changes.ownerRelation = { before: beforeRel, after: cleanedRel };
+      }
+      continue;
+    }
     if (key === 'buyerName') {
-      const cleanedBuyer = rawVal !== null && rawVal.trim() !== '' ? rawVal.trim() : null;
-      const beforeBuyer = await findBuyerNameByRecordId(params.id);
+      const cleanedBuyer = rawVal !== null ? stripSensitiveIds(rawVal) : null;
+      const beforeBuyer = existing.buyerName ?? (await findBuyerNameByRecordId(params.id));
       if (beforeBuyer !== cleanedBuyer) {
+        updates.buyerName = cleanedBuyer;
         await upsertCorrectedExtractedField(params.id, 'buyerName', cleanedBuyer);
         changes.buyerName = { before: beforeBuyer, after: cleanedBuyer };
       }

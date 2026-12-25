@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
 import express from 'express';
+import { getMinTessdataSizeBytes } from '../pipeline/tessdataManager.ts';
 import { LAND_FIELD_ORDER } from '../types/bhoomi.ts';
 import {
   createMigratedPGlitePool,
@@ -204,12 +205,37 @@ after(async () => {
 });
 
 test('health module returns database connectivity JSON', async () => {
-  const res = await fetch(`${baseUrl}/api/health`);
-  assert.equal(res.status, 200);
-  const body = (await res.json()) as { status: string; database: string; timestamp: string };
-  assert.equal(body.status, 'connected');
-  assert.equal(body.database, 'postgresql');
-  assert.ok(Date.parse(body.timestamp) > 0);
+  const prevDir = process.env['BHOOMI_TESSDATA_DIR'];
+  const fixtureDir = await fs.mkdtemp(path.join(os.tmpdir(), 'bhoomi-routes-health-tessdata-'));
+  try {
+    await fs.writeFile(
+      path.join(fixtureDir, 'eng.traineddata'),
+      Buffer.alloc(getMinTessdataSizeBytes('eng'), 1),
+    );
+    await fs.writeFile(
+      path.join(fixtureDir, 'hin.traineddata'),
+      Buffer.alloc(getMinTessdataSizeBytes('hin'), 1),
+    );
+    process.env['BHOOMI_TESSDATA_DIR'] = fixtureDir;
+
+    const res = await fetch(`${baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      status: string;
+      database: string;
+      timestamp: string;
+      tessdata: { allAvailable: boolean; missing: string[] };
+    };
+    assert.equal(body.status, 'connected');
+    assert.equal(body.database, 'postgresql');
+    assert.equal(body.tessdata.allAvailable, true);
+    assert.equal(body.tessdata.missing.length, 0);
+    assert.ok(Date.parse(body.timestamp) > 0);
+  } finally {
+    if (prevDir === undefined) delete process.env['BHOOMI_TESSDATA_DIR'];
+    else process.env['BHOOMI_TESSDATA_DIR'] = prevDir;
+    await fs.rm(fixtureDir, { recursive: true, force: true });
+  }
 });
 
 test('records module: dashboard, paginated list, details, and field corrections preserve contracts', async () => {

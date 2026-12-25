@@ -120,6 +120,31 @@ export function createLoginRateLimiter(options: RateLimiterOptions = {}): Reques
   };
 }
 
+export function createAccessRequestRateLimiter(
+  options: RateLimiterOptions = {},
+): RequestHandler {
+  const windowMs = options.windowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS;
+  const limit = options.limit ?? 5;
+  const store = new PostgresRateLimitStore({
+    prefix: 'access_request_ip',
+    pool: options.pool,
+    windowMs,
+    cleanupIntervalMs: options.cleanupIntervalMs,
+  });
+
+  return rateLimit({
+    windowMs,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    // Count all access requests (including 202 neutral responses) to stop flooding and enumeration.
+    skipSuccessfulRequests: false,
+    store,
+    keyGenerator: (req) => getClientIpKey(req),
+    message: RATE_LIMIT_MESSAGE,
+  });
+}
+
 export function createCsrfOriginMiddleware(): RequestHandler {
   let appUrlOrigin = '';
   if (process.env['APP_URL']) {

@@ -1,7 +1,10 @@
 {
   "id": "eval_26",
   "documentFile": "docs/eval_26.png",
+  "referenceTextFile": "reference-text/eval_26.txt",
   "documentType": "scanned_image",
+  "documentKind": "land_record_extract",
+  "layout": "standard_extract",
   "languageHint": "eng",
   "script": "latin",
   "quality": "degraded_scan",

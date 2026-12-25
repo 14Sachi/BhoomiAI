@@ -16,6 +16,14 @@ import type {
 import { extractLandRecordFields } from './extractor.ts';
 import { MAX_PDF_PAGES } from './fileValidator.ts';
 import { isGeminiVisionAvailable, runGeminiVisionOcr } from './geminiVisionOcr.ts';
+import {
+  getConfiguredSidecarUrl,
+  parseOcrTierOrder,
+  runLocalVlmOcr,
+  type LocalVlmCallOptions,
+  type LocalVlmOcrResponse,
+  type OcrTierName,
+} from './localVlmClient.ts';
 import { classifyOcrFailureReason, encodeOcrFailureInfo } from './ocrFailure.ts';
 import { preprocessImageBuffer } from './preprocessor.ts';
 import { ensureTessdataDownloaded, resolveTessdataDir } from './tessdataManager.ts';
@@ -56,7 +64,13 @@ export interface OcrExecutionResult {
   // Structured fields extracted directly by multimodal vision OCR (merged with deterministic parser)
   aiExtractedFields?: ExtractedFieldDTO[] | null;
   documentCategory?: string | null;
-  routingTier?: 'local_fast_path' | 'escalated_to_vision' | 'vision_direct' | 'local_only_mode';
+  routingTier?:
+    | 'local_fast_path'
+    | 'escalated_to_local_vlm'
+    | 'local_vlm_direct'
+    | 'escalated_to_vision'
+    | 'vision_direct'
+    | 'local_only_mode';
   escalationReason?: string | null;
 }
 
@@ -126,59 +140,50 @@ async function resolveAvailableOcrLanguage(
   }
 }
 
-async function recognizeSingleImage(
+type TesseractWorker = Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>>;
+
+async function recognizeWithWorker(
+  worker: TesseractWorker,
   imageInput: string | Buffer,
-  langCode: string,
-  cacheDir: string,
 ): Promise<SingleImageOcrPass> {
-  const { createWorker } = await import('tesseract.js');
-  const worker = await createWorker(langCode, 1, {
-    cachePath: cacheDir,
-    logger: () => {},
-  });
+  const { data } = await worker.recognize(imageInput);
+  const rawText = (data.text || '').replace(/\r\n/g, '\n').trim();
+  const confidence = Number.isFinite(data.confidence)
+    ? Math.max(0, Math.min(100, Number(data.confidence.toFixed(1))))
+    : 0;
+  const words = rawText ? rawText.split(/\s+/).filter(Boolean) : [];
+  const lines = rawText ? rawText.split('\n').filter((l) => l.trim().length > 0) : [];
 
-  try {
-    const { data } = await worker.recognize(imageInput);
-    const rawText = (data.text || '').replace(/\r\n/g, '\n').trim();
-    const confidence = Number.isFinite(data.confidence)
-      ? Math.max(0, Math.min(100, Number(data.confidence.toFixed(1))))
-      : 0;
-    const words = rawText ? rawText.split(/\s+/).filter(Boolean) : [];
-    const lines = rawText ? rawText.split('\n').filter((l) => l.trim().length > 0) : [];
-
-    const wordConfidences: Array<{ text: string; confidence: number }> = [];
-    if (Array.isArray(data.blocks)) {
-      for (const block of data.blocks) {
-        for (const para of block.paragraphs ?? []) {
-          for (const line of para.lines ?? []) {
-            for (const word of line.words ?? []) {
-              if (word.text?.trim() && wordConfidences.length < 150) {
-                wordConfidences.push({
-                  text: word.text.trim(),
-                  confidence: Number((word.confidence ?? confidence).toFixed(1)),
-                });
-              }
+  const wordConfidences: Array<{ text: string; confidence: number }> = [];
+  if (Array.isArray(data.blocks)) {
+    for (const block of data.blocks) {
+      for (const para of block.paragraphs ?? []) {
+        for (const line of para.lines ?? []) {
+          for (const word of line.words ?? []) {
+            if (word.text?.trim() && wordConfidences.length < 150) {
+              wordConfidences.push({
+                text: word.text.trim(),
+                confidence: Number((word.confidence ?? confidence).toFixed(1)),
+              });
             }
           }
         }
       }
     }
-    if (wordConfidences.length === 0 && words.length > 0) {
-      for (const w of words.slice(0, 120)) {
-        wordConfidences.push({ text: w, confidence });
-      }
-    }
-
-    return {
-      rawText,
-      confidence,
-      wordCount: words.length,
-      lineCount: lines.length,
-      wordConfidences,
-    };
-  } finally {
-    await worker.terminate();
   }
+  if (wordConfidences.length === 0 && words.length > 0) {
+    for (const w of words.slice(0, 120)) {
+      wordConfidences.push({ text: w, confidence });
+    }
+  }
+
+  return {
+    rawText,
+    confidence,
+    wordCount: words.length,
+    lineCount: lines.length,
+    wordConfidences,
+  };
 }
 
 function scoreOcrCandidate(pass: SingleImageOcrPass): number {
@@ -189,7 +194,8 @@ function scoreOcrCandidate(pass: SingleImageOcrPass): number {
 
 /**
  * Runs adaptive dual-pass OCR on a preprocessed image (primary enhanced grayscale vs Otsu binarized).
- * Automatically picks the superior pass for unclear, blurry, dark, or faded scans.
+ * Automatically picks the superior pass for unclear, blurry, dark, or faded scans while reusing
+ * a single Tesseract WASM worker across both passes.
  */
 async function runAdaptiveImageOcr(
   primaryInput: string | Buffer,
@@ -208,57 +214,67 @@ async function runAdaptiveImageOcr(
 }> {
   const cacheDir = resolveTessdataDir();
   const resolvedLang = await resolveAvailableOcrLanguage(langCode, downloader, cacheDir);
-  const pass1 = await recognizeSingleImage(primaryInput, resolvedLang.effectiveLang, cacheDir);
-
-  const shouldTrySecondPass =
-    Boolean(secondaryInput) &&
-    (qualityAssessment === 'unclear' || pass1.confidence < 78 || pass1.wordCount < 10);
-
-  if (!shouldTrySecondPass || !secondaryInput) {
-    return {
-      best: pass1,
-      passesAttempted: 1,
-      selectedVariant: 'enhanced_grayscale',
-      promotedBuffer: null,
-      languageUsed: resolvedLang.effectiveLang,
-      degradedFromLanguage: resolvedLang.degradedFromLanguage,
-      warning: resolvedLang.warning,
-    };
-  }
+  const { createWorker } = await import('tesseract.js');
+  const worker = await createWorker(resolvedLang.effectiveLang, 1, {
+    cachePath: cacheDir,
+    logger: () => {},
+  });
 
   try {
-    const pass2 = await recognizeSingleImage(secondaryInput, resolvedLang.effectiveLang, cacheDir);
-    if (scoreOcrCandidate(pass2) > scoreOcrCandidate(pass1) * 1.03) {
-      let promotedBuffer: Buffer | null = null;
-      if (Buffer.isBuffer(secondaryInput)) {
-        promotedBuffer = secondaryInput;
-      } else if (typeof primaryInput === 'string') {
-        // Promote winning binarized variant over primary processed path so officer sees the exact OCR input
-        await fs.copyFile(secondaryInput, primaryInput).catch(() => {});
-      }
+    const pass1 = await recognizeWithWorker(worker, primaryInput);
+
+    const shouldTrySecondPass =
+      Boolean(secondaryInput) &&
+      (qualityAssessment === 'unclear' || pass1.confidence < 78 || pass1.wordCount < 10);
+
+    if (!shouldTrySecondPass || !secondaryInput) {
       return {
-        best: pass2,
-        passesAttempted: 2,
-        selectedVariant: 'otsu_binarized',
-        promotedBuffer,
+        best: pass1,
+        passesAttempted: 1,
+        selectedVariant: 'enhanced_grayscale',
+        promotedBuffer: null,
         languageUsed: resolvedLang.effectiveLang,
         degradedFromLanguage: resolvedLang.degradedFromLanguage,
         warning: resolvedLang.warning,
       };
     }
-    return {
-      best: pass1,
-      passesAttempted: 2,
-      selectedVariant: 'enhanced_grayscale',
-      promotedBuffer: null,
-      languageUsed: resolvedLang.effectiveLang,
-      degradedFromLanguage: resolvedLang.degradedFromLanguage,
-      warning: resolvedLang.warning,
-    };
-  } finally {
-    if (typeof secondaryInput === 'string') {
-      await fs.unlink(secondaryInput).catch(() => {});
+
+    try {
+      const pass2 = await recognizeWithWorker(worker, secondaryInput);
+      if (scoreOcrCandidate(pass2) > scoreOcrCandidate(pass1) * 1.03) {
+        let promotedBuffer: Buffer | null = null;
+        if (Buffer.isBuffer(secondaryInput)) {
+          promotedBuffer = secondaryInput;
+        } else if (typeof primaryInput === 'string') {
+          // Promote winning binarized variant over primary processed path so officer sees the exact OCR input
+          await fs.copyFile(secondaryInput, primaryInput).catch(() => {});
+        }
+        return {
+          best: pass2,
+          passesAttempted: 2,
+          selectedVariant: 'otsu_binarized',
+          promotedBuffer,
+          languageUsed: resolvedLang.effectiveLang,
+          degradedFromLanguage: resolvedLang.degradedFromLanguage,
+          warning: resolvedLang.warning,
+        };
+      }
+      return {
+        best: pass1,
+        passesAttempted: 2,
+        selectedVariant: 'enhanced_grayscale',
+        promotedBuffer: null,
+        languageUsed: resolvedLang.effectiveLang,
+        degradedFromLanguage: resolvedLang.degradedFromLanguage,
+        warning: resolvedLang.warning,
+      };
+    } finally {
+      if (typeof secondaryInput === 'string') {
+        await fs.unlink(secondaryInput).catch(() => {});
+      }
     }
+  } finally {
+    await worker.terminate();
   }
 }
 
@@ -590,6 +606,12 @@ export interface RunOcrOptions {
   ghostscriptTimeoutMs?: number;
   ghostscriptMaxOutputBytes?: number;
   tessdataDownloader?: TessdataDownloaderFn;
+  tierOrder?: OcrTierName[];
+  forceLocalVlm?: boolean;
+  localVlmCaller?: (
+    imageBuffer: Buffer,
+    options?: LocalVlmCallOptions,
+  ) => Promise<LocalVlmOcrResponse>;
 }
 
 interface TieredImageOcrOutput {
@@ -603,12 +625,19 @@ interface TieredImageOcrOutput {
   languageUsed: string;
   degradedFromLanguage?: string | null;
   warning?: string | null;
+  failureReason?: OcrFailureReason | null;
   selectedVariant: 'enhanced_grayscale' | 'otsu_binarized';
   promotedBuffer?: Buffer | null;
   aiExtractedFields: ExtractedFieldDTO[] | null;
   documentCategory: string | null;
   notes: string | null;
-  routingTier: 'local_fast_path' | 'escalated_to_vision' | 'vision_direct' | 'local_only_mode';
+  routingTier:
+    | 'local_fast_path'
+    | 'escalated_to_local_vlm'
+    | 'local_vlm_direct'
+    | 'escalated_to_vision'
+    | 'vision_direct'
+    | 'local_only_mode';
   escalationReason: string | null;
 }
 
@@ -616,8 +645,9 @@ interface TieredImageOcrOutput {
  * Tiered Hybrid OCR decision engine for any raster scan (standalone image, PDF page, or DOCX embedded scan):
  * - local_only: Strictly offline local Tesseract.js WASM (data sovereignty mode).
  * - vision_first: Direct multimodal Vision OCR with local Tesseract fallback.
- * - hybrid_tiered (default): Clear scans run local Tesseract first; unclear scans or low-confidence/sparse
- *   local parses automatically escalate to the pluggable Vision engine.
+ * - hybrid_tiered (default): Follows OCR_TIER_ORDER (default tesseract,local_vlm,vision).
+ *   Tesseract stays first tier and fallback; sidecar failures never fail an upload and are
+ *   recorded in failureReason ('local_vlm_unavailable').
  */
 async function runTieredImageOcr(params: {
   originalImagePath?: string;
@@ -632,10 +662,102 @@ async function runTieredImageOcr(params: {
   ocrMode: OcrRoutingMode;
   escalationThreshold: number;
   tessdataDownloader?: TessdataDownloaderFn;
+  tierOrder?: OcrTierName[];
+  forceLocalVlm?: boolean;
+  localVlmCaller?: (
+    imageBuffer: Buffer,
+    options?: LocalVlmCallOptions,
+  ) => Promise<LocalVlmOcrResponse>;
 }): Promise<TieredImageOcrOutput> {
   const langCode =
     params.languageHint === 'hin' ? 'hin' : params.languageHint === 'eng' ? 'eng' : 'eng+hin';
-  const visionReady = params.ocrMode !== 'local_only' && isGeminiVisionAvailable();
+  const tierOrder = params.tierOrder ?? parseOcrTierOrder();
+  const visionReady =
+    params.ocrMode !== 'local_only' &&
+    !params.forceLocalVlm &&
+    tierOrder.includes('vision') &&
+    isGeminiVisionAvailable();
+  const localVlmReady =
+    params.ocrMode !== 'local_only' &&
+    (params.forceLocalVlm === true || tierOrder.includes('local_vlm')) &&
+    Boolean(params.localVlmCaller || getConfiguredSidecarUrl());
+
+  let sidecarFailureReason: OcrFailureReason | null = null;
+  let sidecarWarning: string | null = null;
+
+  const tryLocalVlm = async (
+    tier: 'local_vlm_direct' | 'escalated_to_local_vlm',
+    reason: string | null,
+    engineTag: string,
+  ): Promise<TieredImageOcrOutput | null> => {
+    if (!localVlmReady) return null;
+    try {
+      const imageBuffer =
+        params.originalImageBuffer ??
+        params.restoredImageBuffer ??
+        (params.originalImagePath
+          ? await fs.readFile(params.originalImagePath)
+          : params.restoredImagePath
+            ? await fs.readFile(params.restoredImagePath)
+            : null);
+      if (!imageBuffer) {
+        return null;
+      }
+
+      const callSidecar = params.localVlmCaller ?? runLocalVlmOcr;
+      const sidecarOut = await callSidecar(imageBuffer, {
+        languageHint: params.languageHint,
+        mimeType: params.originalMimeType ?? 'image/png',
+      });
+      if (!sidecarOut || sidecarOut.text.trim().length === 0) {
+        sidecarFailureReason = 'local_vlm_unavailable';
+        sidecarWarning = 'Local VLM sidecar returned empty text; fell back to Tesseract.';
+        return null;
+      }
+      if (params.secondaryBinarizedPath) {
+        await fs.unlink(params.secondaryBinarizedPath).catch(() => {});
+      }
+
+      const text = sidecarOut.text.trim();
+      const words = text.split(/\s+/).filter(Boolean);
+      const lines = text.split('\n').filter((l) => l.trim().length > 0);
+      const wordConfidences: Array<{ text: string; confidence: number }> = [];
+      for (const ln of sidecarOut.lines) {
+        for (const w of ln.text.split(/\s+/).filter(Boolean)) {
+          if (wordConfidences.length < 150) {
+            wordConfidences.push({ text: w, confidence: ln.confidence });
+          }
+        }
+      }
+      if (wordConfidences.length === 0) {
+        for (const w of words.slice(0, 150)) {
+          wordConfidences.push({ text: w, confidence: sidecarOut.meanConfidence });
+        }
+      }
+
+      return {
+        rawText: text,
+        confidence: sidecarOut.meanConfidence,
+        wordCount: words.length,
+        lineCount: lines.length,
+        wordConfidences,
+        engineLabel: `${sidecarOut.model} (${engineTag})`,
+        engineTier: 'local_vlm',
+        languageUsed: langCode,
+        selectedVariant: 'enhanced_grayscale',
+        aiExtractedFields: null,
+        documentCategory: null,
+        notes: null,
+        routingTier: tier,
+        escalationReason: reason,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'sidecar unavailable';
+      sidecarFailureReason = 'local_vlm_unavailable';
+      sidecarWarning = `Local VLM sidecar unavailable (${msg}); fell back to Tesseract.`;
+      return null;
+    }
+  };
 
   const tryVision = async (
     tier: 'vision_direct' | 'escalated_to_vision',
@@ -683,23 +805,98 @@ async function runTieredImageOcr(params: {
     };
   };
 
+  const tryEscalationTier = async (
+    tierName: OcrTierName,
+    reason: string,
+    localVlmMode: 'local_vlm_direct' | 'escalated_to_local_vlm',
+    visionMode: 'vision_direct' | 'escalated_to_vision',
+    localVlmTag: string,
+    visionTag: string,
+  ): Promise<TieredImageOcrOutput | null> => {
+    if (tierName === 'local_vlm' && localVlmReady) {
+      return tryLocalVlm(localVlmMode, reason, localVlmTag);
+    }
+    if (tierName === 'vision' && visionReady) {
+      return tryVision(visionMode, reason, visionTag);
+    }
+    return null;
+  };
+
+  const buildLocalOutput = (
+    local: Awaited<ReturnType<typeof runAdaptiveImageOcr>>,
+    engineLabel: string,
+    routingTier: TieredImageOcrOutput['routingTier'],
+  ): TieredImageOcrOutput => {
+    const combinedWarning = [local.warning, sidecarWarning].filter(Boolean).join(' ') || null;
+    return {
+      rawText: local.best.rawText,
+      confidence: local.best.confidence,
+      wordCount: local.best.wordCount,
+      lineCount: local.best.lineCount,
+      wordConfidences: local.best.wordConfidences,
+      engineLabel,
+      engineTier: 'local',
+      languageUsed: local.languageUsed,
+      degradedFromLanguage: local.degradedFromLanguage,
+      warning: combinedWarning,
+      failureReason: sidecarFailureReason,
+      selectedVariant: local.selectedVariant,
+      promotedBuffer: local.promotedBuffer,
+      aiExtractedFields: null,
+      documentCategory: null,
+      notes: combinedWarning,
+      routingTier,
+      escalationReason: null,
+    };
+  };
+
+  // Explicit single-tier evaluation/override: run local_vlm directly, falling back to Tesseract on failure
+  if (params.forceLocalVlm) {
+    const directVlm = await tryLocalVlm('local_vlm_direct', null, 'direct');
+    if (directVlm) return directVlm;
+  }
+
   // Mode A: Vision First (direct multimodal OCR)
-  if (params.ocrMode === 'vision_first') {
+  if (!params.forceLocalVlm && params.ocrMode === 'vision_first') {
     const direct = await tryVision('vision_direct', null, 'gemini-vision (direct)');
     if (direct) return direct;
   }
 
-  // Mode B: Hybrid Tiered — Unclear scan automatically escalates directly to Vision to preserve accuracy
-  if (params.ocrMode === 'hybrid_tiered' && params.qualityAssessment === 'unclear' && visionReady) {
-    const escalated = await tryVision(
-      'escalated_to_vision',
-      'Unclear/low-resolution scan quality detected during preprocessing',
-      'gemini-vision (hybrid escalated: unclear scan)',
+  // Optional tier-order override when local_vlm or vision is explicitly placed ahead of tesseract
+  if (!params.forceLocalVlm && params.ocrMode === 'hybrid_tiered' && tierOrder[0] !== 'tesseract') {
+    const first = await tryEscalationTier(
+      tierOrder[0],
+      'Configured first tier in OCR_TIER_ORDER',
+      'local_vlm_direct',
+      'vision_direct',
+      'direct',
+      'gemini-vision (direct)',
     );
-    if (escalated) return escalated;
+    if (first) return first;
   }
 
-  // Tier 1: Local Adaptive Tesseract.js WASM (used for local_only, clear hybrid fast-path, or Vision fallback)
+  // Mode B: Hybrid Tiered — Unclear scan automatically escalates per OCR_TIER_ORDER to preserve accuracy
+  if (
+    !params.forceLocalVlm &&
+    params.ocrMode === 'hybrid_tiered' &&
+    params.qualityAssessment === 'unclear' &&
+    (localVlmReady || visionReady)
+  ) {
+    for (const tierName of tierOrder) {
+      if (tierName === 'tesseract') continue;
+      const escalated = await tryEscalationTier(
+        tierName,
+        'Unclear/low-resolution scan quality detected during preprocessing',
+        'escalated_to_local_vlm',
+        'escalated_to_vision',
+        'hybrid escalated: unclear scan',
+        'gemini-vision (hybrid escalated: unclear scan)',
+      );
+      if (escalated) return escalated;
+    }
+  }
+
+  // Tier 1 (and universal fallback): Local Adaptive Tesseract.js WASM
   const primaryInput = params.restoredImageBuffer ?? params.restoredImagePath;
   if (!primaryInput) {
     throw new Error('No restored image input available for OCR.');
@@ -714,7 +911,7 @@ async function runTieredImageOcr(params: {
   );
 
   // In hybrid_tiered mode on a clear scan, inspect local confidence + field yield to decide whether to stay local or escalate
-  if (params.ocrMode === 'hybrid_tiered' && visionReady) {
+  if (!params.forceLocalVlm && params.ocrMode === 'hybrid_tiered' && (localVlmReady || visionReady)) {
     const quickExt = extractLandRecordFields(local.best.rawText, local.best.confidence);
     const extractedFieldCount = quickExt.fields.filter((f) => f.status !== 'not_found').length;
     const needsEscalation =
@@ -727,57 +924,34 @@ async function runTieredImageOcr(params: {
         local.best.confidence < params.escalationThreshold
           ? `Local OCR confidence ${local.best.confidence}% below ${params.escalationThreshold}% threshold`
           : `Local OCR extracted ${extractedFieldCount} structured fields (${local.best.wordCount} words)`;
-      const escalated = await tryVision(
-        'escalated_to_vision',
-        reason,
-        `gemini-vision (hybrid escalated from local ${local.best.confidence}%)`,
-      );
-      if (escalated) return escalated;
+      for (const tierName of tierOrder) {
+        if (tierName === 'tesseract') continue;
+        const escalated = await tryEscalationTier(
+          tierName,
+          reason,
+          'escalated_to_local_vlm',
+          'escalated_to_vision',
+          `hybrid escalated from local ${local.best.confidence}%`,
+          `gemini-vision (hybrid escalated from local ${local.best.confidence}%)`,
+        );
+        if (escalated) return escalated;
+      }
     }
 
-    return {
-      rawText: local.best.rawText,
-      confidence: local.best.confidence,
-      wordCount: local.best.wordCount,
-      lineCount: local.best.lineCount,
-      wordConfidences: local.best.wordConfidences,
-      engineLabel: `tesseract.js-wasm (hybrid local fast-path, ${local.passesAttempted}-pass)`,
-      engineTier: 'local',
-      languageUsed: local.languageUsed,
-      degradedFromLanguage: local.degradedFromLanguage,
-      warning: local.warning,
-      selectedVariant: local.selectedVariant,
-      promotedBuffer: local.promotedBuffer,
-      aiExtractedFields: null,
-      documentCategory: null,
-      notes: local.warning,
-      routingTier: 'local_fast_path',
-      escalationReason: null,
-    };
+    return buildLocalOutput(
+      local,
+      `tesseract.js-wasm (hybrid local fast-path, ${local.passesAttempted}-pass)`,
+      'local_fast_path',
+    );
   }
 
-  return {
-    rawText: local.best.rawText,
-    confidence: local.best.confidence,
-    wordCount: local.best.wordCount,
-    lineCount: local.best.lineCount,
-    wordConfidences: local.best.wordConfidences,
-    engineLabel:
-      params.ocrMode === 'local_only'
-        ? `tesseract.js-wasm (local-only, ${local.passesAttempted}-pass, ${local.selectedVariant})`
-        : `tesseract.js-wasm (fallback, ${local.passesAttempted}-pass, ${local.selectedVariant})`,
-    engineTier: 'local',
-    languageUsed: local.languageUsed,
-    degradedFromLanguage: local.degradedFromLanguage,
-    warning: local.warning,
-    selectedVariant: local.selectedVariant,
-    promotedBuffer: local.promotedBuffer,
-    aiExtractedFields: null,
-    documentCategory: null,
-    notes: local.warning,
-    routingTier: params.ocrMode === 'local_only' ? 'local_only_mode' : 'local_fast_path',
-    escalationReason: null,
-  };
+  return buildLocalOutput(
+    local,
+    params.ocrMode === 'local_only'
+      ? `tesseract.js-wasm (local-only, ${local.passesAttempted}-pass, ${local.selectedVariant})`
+      : `tesseract.js-wasm (fallback, ${local.passesAttempted}-pass, ${local.selectedVariant})`,
+    params.ocrMode === 'local_only' ? 'local_only_mode' : 'local_fast_path',
+  );
 }
 
 function mergeVisionFieldsAcrossPages(
@@ -933,6 +1107,8 @@ export async function runOcrEngine(
           effectiveOcrMode === 'local_only' ? 'local_only_mode' : 'local_fast_path';
         let escalationReason: string | null = null;
         let usedVision = false;
+        let usedLocalVlm = false;
+        let sidecarFailureReason: OcrFailureReason | null = null;
         let degradedFromLanguage: string | null = null;
         const warnings = new Set<string>();
 
@@ -955,13 +1131,27 @@ export async function runOcrEngine(
             ocrMode: effectiveOcrMode,
             escalationThreshold,
             tessdataDownloader: options.tessdataDownloader,
+            tierOrder: options.tierOrder,
+            forceLocalVlm: options.forceLocalVlm,
+            localVlmCaller: options.localVlmCaller,
           });
 
           if (pageRes.aiExtractedFields) {
             usedVision = true;
             mergedAiFields = mergeVisionFieldsAcrossPages(mergedAiFields, pageRes.aiExtractedFields);
           }
-          if (pageRes.routingTier === 'escalated_to_vision' || pageRes.routingTier === 'vision_direct') {
+          if (pageRes.engineTier === 'local_vlm') {
+            usedLocalVlm = true;
+          }
+          if (pageRes.failureReason) {
+            sidecarFailureReason = pageRes.failureReason;
+          }
+          if (
+            pageRes.routingTier === 'escalated_to_vision' ||
+            pageRes.routingTier === 'vision_direct' ||
+            pageRes.routingTier === 'escalated_to_local_vlm' ||
+            pageRes.routingTier === 'local_vlm_direct'
+          ) {
             routingTier = pageRes.routingTier;
             if (pageRes.escalationReason) escalationReason = pageRes.escalationReason;
           }
@@ -1005,11 +1195,28 @@ export async function runOcrEngine(
           combinedText.length === 0 ? 'failed' : meanConfidence < 45 ? 'partial' : 'completed';
 
         const warningNote = warnings.size > 0 ? Array.from(warnings).join(' ') : null;
+        const resolvedFailureReason: OcrFailureReason | null =
+          combinedText.length === 0 ? 'no_text' : sidecarFailureReason;
+        const baseErrorInfo =
+          combinedText.length === 0
+            ? encodeOcrFailureInfo(
+                'no_text',
+                warningNote
+                  ? `${warningNote} Scanned PDF pages contained no legible printed text after restoration.`
+                  : 'Scanned PDF pages contained no legible printed text after restoration. Routed for manual verification.',
+              )
+            : meanConfidence < 45
+              ? [warningNote, 'Low OCR confidence on unclear scanned PDF pages. Routed for human verification.']
+                  .filter(Boolean)
+                  .join(' ')
+              : warningNote;
         return {
           engine: usedVision
             ? `ghostscript-300dpi+gemini-vision (${routingTier === 'vision_direct' ? 'direct' : 'hybrid escalated'})`
-            : `ghostscript-300dpi+tesseract.js-wasm (${effectiveOcrMode === 'local_only' ? 'local-only' : 'hybrid local fast-path'})`,
-          engineTier: usedVision ? 'vision' : 'local',
+            : usedLocalVlm
+              ? `ghostscript-300dpi+paddleocr-vl-1.6 (${routingTier === 'local_vlm_direct' ? 'direct' : 'hybrid escalated'})`
+              : `ghostscript-300dpi+tesseract.js-wasm (${effectiveOcrMode === 'local_only' ? 'local-only' : 'hybrid local fast-path'})`,
+          engineTier: usedVision ? 'vision' : usedLocalVlm ? 'local_vlm' : 'local',
           languageUsed: degradedFromLanguage ? 'eng' : langCode,
           rawText: combinedText,
           meanConfidence,
@@ -1019,19 +1226,10 @@ export async function runOcrEngine(
           processingStatus,
           processingTimeMs: Math.max(1, Date.now() - startedAt),
           errorInfo:
-            combinedText.length === 0
-              ? encodeOcrFailureInfo(
-                  'no_text',
-                  warningNote
-                    ? `${warningNote} Scanned PDF pages contained no legible printed text after restoration.`
-                    : 'Scanned PDF pages contained no legible printed text after restoration. Routed for manual verification.',
-                )
-              : meanConfidence < 45
-                ? [warningNote, 'Low OCR confidence on unclear scanned PDF pages. Routed for human verification.']
-                    .filter(Boolean)
-                    .join(' ')
-                : warningNote,
-          failureReason: combinedText.length === 0 ? 'no_text' : null,
+            combinedText.length > 0 && resolvedFailureReason
+              ? encodeOcrFailureInfo(resolvedFailureReason, baseErrorInfo)
+              : baseErrorInfo,
+          failureReason: resolvedFailureReason,
           warning: warningNote,
           degradedFromLanguage,
           generatedProcessedFilename: firstProcessedFilename,
@@ -1109,6 +1307,8 @@ export async function runOcrEngine(
         effectiveOcrMode === 'local_only' ? 'local_only_mode' : 'local_fast_path';
       let escalationReason: string | null = null;
       let usedVision = false;
+      let usedLocalVlm = false;
+      let sidecarFailureReason: OcrFailureReason | null = null;
       let degradedFromLanguage: string | null = null;
       const warnings = new Set<string>();
 
@@ -1144,6 +1344,9 @@ export async function runOcrEngine(
             ocrMode: effectiveOcrMode,
             escalationThreshold,
             tessdataDownloader: options.tessdataDownloader,
+            tierOrder: options.tierOrder,
+            forceLocalVlm: options.forceLocalVlm,
+            localVlmCaller: options.localVlmCaller,
           });
           imagesProcessedCount++;
 
@@ -1151,7 +1354,18 @@ export async function runOcrEngine(
             usedVision = true;
             mergedAiFields = mergeVisionFieldsAcrossPages(mergedAiFields, mediaRes.aiExtractedFields);
           }
-          if (mediaRes.routingTier === 'escalated_to_vision' || mediaRes.routingTier === 'vision_direct') {
+          if (mediaRes.engineTier === 'local_vlm') {
+            usedLocalVlm = true;
+          }
+          if (mediaRes.failureReason) {
+            sidecarFailureReason = mediaRes.failureReason;
+          }
+          if (
+            mediaRes.routingTier === 'escalated_to_vision' ||
+            mediaRes.routingTier === 'vision_direct' ||
+            mediaRes.routingTier === 'escalated_to_local_vlm' ||
+            mediaRes.routingTier === 'local_vlm_direct'
+          ) {
             routingTier = mediaRes.routingTier;
             if (mediaRes.escalationReason) escalationReason = mediaRes.escalationReason;
           }
@@ -1200,7 +1414,9 @@ export async function runOcrEngine(
 
       const ocrSuffix = usedVision
         ? `gemini-vision (${routingTier === 'vision_direct' ? 'direct' : 'hybrid escalated'})`
-        : `tesseract.js-wasm (${effectiveOcrMode === 'local_only' ? 'local-only' : 'hybrid local fast-path'})`;
+        : usedLocalVlm
+          ? `paddleocr-vl-1.6 (${routingTier === 'local_vlm_direct' ? 'direct' : 'hybrid escalated'})`
+          : `tesseract.js-wasm (${effectiveOcrMode === 'local_only' ? 'local-only' : 'hybrid local fast-path'})`;
       const engineLabel =
         typedWords.length > 0 && imagesProcessedCount > 0
           ? `mammoth-docx+${ocrSuffix}`
@@ -1223,9 +1439,24 @@ export async function runOcrEngine(
         combinedText.length === 0 ? 'failed' : meanConfidence < 45 ? 'partial' : 'completed';
 
       const warningNote = warnings.size > 0 ? Array.from(warnings).join(' ') : null;
+      const resolvedFailureReason: OcrFailureReason | null =
+        combinedText.length === 0 ? 'no_text' : sidecarFailureReason;
+      const baseErrorInfo =
+        combinedText.length === 0
+          ? encodeOcrFailureInfo(
+              'no_text',
+              warningNote
+                ? `${warningNote} DOCX document contained no readable typed text or legible embedded images.`
+                : 'DOCX document contained no readable typed text or legible embedded images.',
+            )
+          : meanConfidence < 45
+            ? [warningNote, 'Low OCR confidence on embedded unclear image(s) inside DOCX. Routed for human verification.']
+                .filter(Boolean)
+                .join(' ')
+            : warningNote;
       return {
         engine: engineLabel,
-        engineTier: usedVision ? 'vision' : 'local',
+        engineTier: usedVision ? 'vision' : usedLocalVlm ? 'local_vlm' : 'local',
         languageUsed: degradedFromLanguage ? 'eng' : detectedLang,
         rawText: combinedText,
         meanConfidence,
@@ -1238,19 +1469,10 @@ export async function runOcrEngine(
         processingStatus,
         processingTimeMs: Math.max(1, Date.now() - startedAt),
         errorInfo:
-          combinedText.length === 0
-            ? encodeOcrFailureInfo(
-                'no_text',
-                warningNote
-                  ? `${warningNote} DOCX document contained no readable typed text or legible embedded images.`
-                  : 'DOCX document contained no readable typed text or legible embedded images.',
-              )
-            : meanConfidence < 45
-              ? [warningNote, 'Low OCR confidence on embedded unclear image(s) inside DOCX. Routed for human verification.']
-                  .filter(Boolean)
-                  .join(' ')
-              : warningNote,
-        failureReason: combinedText.length === 0 ? 'no_text' : null,
+          combinedText.length > 0 && resolvedFailureReason
+            ? encodeOcrFailureInfo(resolvedFailureReason, baseErrorInfo)
+            : baseErrorInfo,
+        failureReason: resolvedFailureReason,
         warning: warningNote,
         degradedFromLanguage,
         generatedProcessedFilename: firstProcessedFilename,
@@ -1302,13 +1524,18 @@ export async function runOcrEngine(
       ocrMode: effectiveOcrMode,
       escalationThreshold,
       tessdataDownloader: options.tessdataDownloader,
+      tierOrder: options.tierOrder,
+      forceLocalVlm: options.forceLocalVlm,
+      localVlmCaller: options.localVlmCaller,
     });
 
     const processingStatus: 'completed' | 'partial' | 'failed' =
       res.rawText.length === 0 ? 'failed' : res.confidence < 45 ? 'partial' : 'completed';
 
+    const resolvedFailureReason: OcrFailureReason | null =
+      res.rawText.length === 0 ? 'no_text' : (res.failureReason ?? null);
     const warningNote = res.warning ?? null;
-    const errorInfo =
+    const baseErrorInfo =
       res.rawText.length === 0
         ? encodeOcrFailureInfo(
             'no_text',
@@ -1326,6 +1553,10 @@ export async function runOcrEngine(
             ]
               .filter(Boolean)
               .join(' ');
+    const errorInfo =
+      res.rawText.length > 0 && resolvedFailureReason
+        ? encodeOcrFailureInfo(resolvedFailureReason, baseErrorInfo)
+        : baseErrorInfo;
 
     return {
       engine: res.engineLabel,
@@ -1339,7 +1570,7 @@ export async function runOcrEngine(
       processingStatus,
       processingTimeMs: Math.max(1, Date.now() - startedAt),
       errorInfo,
-      failureReason: res.rawText.length === 0 ? 'no_text' : null,
+      failureReason: resolvedFailureReason,
       warning: warningNote,
       degradedFromLanguage: res.degradedFromLanguage ?? null,
       generatedProcessedBuffer: res.promotedBuffer ?? null,

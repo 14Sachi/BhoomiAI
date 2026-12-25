@@ -2,9 +2,12 @@ import '../zodSetup.ts';
 import express, { type Router } from 'express';
 import { requireAuth, requireRole, type AuthRequest } from '../authService.ts';
 import {
+  approveAccessRequest,
   getScopedAuditLogs,
+  listPendingRequests,
   listSerializedUsers,
   provisionLocalUser,
+  rejectAccessRequest,
   updateManagedUser,
 } from '../services/adminService.ts';
 import { z } from '../zodSetup.ts';
@@ -33,6 +36,12 @@ export const adminUpdateUserSchema = z.object({
   isActive: z.boolean().optional(),
   password: z.string().min(8).max(128).optional(),
 });
+
+export const approveAccessRequestSchema = z
+  .object({
+    role: z.enum(['officer', 'reviewer']),
+  })
+  .strict();
 
 export function createAdminRouter(): Router {
   const router = express.Router();
@@ -103,6 +112,86 @@ export function createAdminRouter(): Router {
       } catch (error) {
         console.error('Admin user creation failed:', error);
         res.status(500).json({ error: 'Failed to create user.' });
+      }
+    },
+  );
+
+  router.get(
+    '/users/pending',
+    requireAuth,
+    requireRole('administrator'),
+    async (_req: AuthRequest, res) => {
+      try {
+        const requests = await listPendingRequests();
+        res.json({ requests });
+      } catch (error) {
+        console.error('Failed to list pending access requests:', error);
+        res.status(500).json({ error: 'Failed to load pending access requests.' });
+      }
+    },
+  );
+
+  router.post(
+    '/users/pending/:id/approve',
+    requireAuth,
+    requireRole('administrator'),
+    async (req: AuthRequest, res) => {
+      const targetId = Number(req.params.id);
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        res.status(400).json({ error: 'Invalid request ID.' });
+        return;
+      }
+
+      const parsed = approveAccessRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'Approval role must be either "officer" or "reviewer".',
+        });
+        return;
+      }
+
+      try {
+        const result = await approveAccessRequest({
+          targetId,
+          role: parsed.data.role,
+          actor: { id: req.authUser!.id, fullName: req.authUser!.fullName },
+        });
+        if (!result.ok) {
+          res.status(result.status).json({ error: result.error });
+          return;
+        }
+        res.json({ user: result.user });
+      } catch (error) {
+        console.error('Access request approval failed:', error);
+        res.status(500).json({ error: 'Failed to approve access request.' });
+      }
+    },
+  );
+
+  router.delete(
+    '/users/pending/:id',
+    requireAuth,
+    requireRole('administrator'),
+    async (req: AuthRequest, res) => {
+      const targetId = Number(req.params.id);
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        res.status(400).json({ error: 'Invalid request ID.' });
+        return;
+      }
+
+      try {
+        const result = await rejectAccessRequest({
+          targetId,
+          actor: { id: req.authUser!.id, fullName: req.authUser!.fullName },
+        });
+        if (!result.ok) {
+          res.status(result.status).json({ error: result.error });
+          return;
+        }
+        res.json({ ok: true, id: result.id });
+      } catch (error) {
+        console.error('Access request rejection failed:', error);
+        res.status(500).json({ error: 'Failed to reject access request.' });
       }
     },
   );

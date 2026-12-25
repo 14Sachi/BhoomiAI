@@ -1,0 +1,29 @@
+{
+  "id": "eval_47",
+  "documentFile": "docs/eval_47.txt",
+  "referenceTextFile": "reference-text/eval_47.txt",
+  "documentType": "plain_text",
+  "documentKind": "land_record_extract",
+  "layout": "multi_label_line",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "English tabular extract packing 2-3 labeled fields per line separated by 4 spaces.",
+  "fields": {
+    "ownerName": "Demo Holder Forty Seven",
+    "surveyNumber": "SYN-470/1",
+    "khasraNumber": "SYN-47/3",
+    "khataNumber": "KH-4701",
+    "area": "3.15",
+    "areaUnit": "Hectare",
+    "village": "Samplepur",
+    "tehsil": "Demo Taluka",
+    "district": "Testnagar",
+    "landType": "Agricultural",
+    "ownershipDetails": "Freehold (Synthetic)",
+    "mutationNumber": "MUT-SYN-470",
+    "registrationNumber": "REG-SYN-4701"
+  }
+}

@@ -5,6 +5,7 @@ import { fromPglite, PgBoss, type ConstructorOptions, type JobWithMetadata } fro
 import { db, formatDbConnectionError, pool as defaultPool } from '../../db/index.ts';
 import { documents } from '../../db/schema.ts';
 import { processQueuedDocument } from '../../pipeline/orchestrator.ts';
+import { maskSensitiveIds } from '../../pipeline/piiRedaction.ts';
 import { getStorageProvider, type StorageProvider } from '../../storage/storageProvider.ts';
 
 type QueueDatabase = NonNullable<ConstructorOptions['db']>;
@@ -100,8 +101,8 @@ function createMutexWrappedPgliteDb(
 
 function sanitizeQueueError(error: unknown): string {
   const dbError = formatDbConnectionError(error);
-  if (dbError) return dbError;
-  if (error instanceof Error) return error.message;
+  if (dbError) return maskSensitiveIds(dbError);
+  if (error instanceof Error) return maskSensitiveIds(error.message);
   return 'Unknown queue error';
 }
 

@@ -1,0 +1,13 @@
+SYNTHETIC EVALUATION FIXTURE — SALE DEED ABSTRACT
+Owner Name: Fixture Buyer Three
+Survey Number: SYN-309/B
+Khasra Number: SYN-33/1
+Khata Number: KH-SYN-3003
+Area: 185.75 Sq. Meter
+Village: Examplegaon
+Taluka: Model Taluka
+District: Mockpur
+Land Classification: Residential
+Ownership Details: Freehold Plot (Synthetic)
+Mutation Number: MUT-SYN-303
+Registration Number: REG-SYN-3003

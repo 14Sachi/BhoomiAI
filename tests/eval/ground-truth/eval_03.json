@@ -1,7 +1,10 @@
 {
   "id": "eval_03",
   "documentFile": "docs/eval_03.txt",
+  "referenceTextFile": "reference-text/eval_03.txt",
   "documentType": "plain_text",
+  "documentKind": "sale_deed",
+  "layout": "standard_extract",
   "languageHint": "eng",
   "script": "latin",
   "quality": "digital_text",

@@ -91,8 +91,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithPassword = async (email: string, password: string) => {
     setPendingApprovalMessage(null);
     setSessionEndedMessage(null);
-    const res = await bhoomiApi.login({ email, password });
-    setUser(res.user);
+    try {
+      const res = await bhoomiApi.login({ email, password });
+      setUser(res.user);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'PENDING_APPROVAL') {
+        setPendingApprovalMessage(err.message);
+      }
+      throw err;
+    }
   };
 
   const bootstrapAdmin = async (payload: {

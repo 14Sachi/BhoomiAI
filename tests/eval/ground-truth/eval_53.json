@@ -1,0 +1,31 @@
+{
+  "id": "eval_53",
+  "documentFile": "docs/eval_53.png",
+  "referenceTextFile": "reference-text/eval_53.txt",
+  "documentType": "scanned_image",
+  "documentKind": "sale_deed",
+  "layout": "stamp_paper_noise",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "degraded_scan",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "Degraded PNG scan combining e-stamp header noise and an English narrative sale deed.",
+  "fields": {
+    "ownerName": "KARTIK STAMP THREE",
+    "surveyNumber": "SYN-530/4",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "1.25",
+    "areaUnit": "Acre",
+    "village": "NoiseStamp",
+    "tehsil": "Model Taluka",
+    "district": "Samplezilla",
+    "landType": null,
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "REG-SYN-5303"
+  },
+  "buyerName": "MEERA BUYER THREE",
+  "ownerRelation": "S/o R. STAMP"
+}

@@ -10,9 +10,14 @@ import { adminAuth } from '../lib/firebase-admin.ts';
 import type { AuthUser, UserRole } from '../types/bhoomi.ts';
 
 export const SESSION_COOKIE_NAME = 'bhoomi_session';
+export const PENDING_USER_ROLE = 'pending';
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const SCRYPT_KEYLEN = 64;
 const DUMMY_SCRYPT_SALT = 'bhoomi-dummy-scrypt-salt-constant';
+export const DEFAULT_SCRYPT_COST = 16384;
+export const SCRYPT_COST_ENV_VAR = 'BHOOMI_TEST_SCRYPT_COST';
+const MIN_TEST_SCRYPT_COST = 1024;
+const MAX_TEST_SCRYPT_COST = 65536;
 
 export type GoogleAuthErrorCode =
   | 'EMAIL_NOT_VERIFIED'
@@ -35,7 +40,50 @@ const scryptAsync = promisify(crypto.scrypt) as (
   password: crypto.BinaryLike,
   salt: crypto.BinaryLike,
   keylen: number,
+  options: crypto.ScryptOptions,
 ) => Promise<Buffer>;
+
+function isPowerOfTwo(value: number): boolean {
+  return Number.isInteger(value) && value > 0 && (value & (value - 1)) === 0;
+}
+
+/**
+ * Returns the scrypt CPU/memory cost parameter (N).
+ * BHOOMI_TEST_SCRYPT_COST is honored strictly when NODE_ENV === 'test' and is a
+ * valid power of two in [1024, 65536]. Production and all other environments
+ * always use DEFAULT_SCRYPT_COST (16384).
+ */
+export function getScryptCost(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const isTest = (env['NODE_ENV'] || '').trim().toLowerCase() === 'test';
+  if (!isTest) return DEFAULT_SCRYPT_COST;
+
+  const raw = env[SCRYPT_COST_ENV_VAR]?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_SCRYPT_COST;
+
+  const parsed = Number(raw);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < MIN_TEST_SCRYPT_COST ||
+    parsed > MAX_TEST_SCRYPT_COST ||
+    !isPowerOfTwo(parsed)
+  ) {
+    return DEFAULT_SCRYPT_COST;
+  }
+
+  return parsed;
+}
+
+export function getScryptOptions(
+  env: Record<string, string | undefined> = process.env,
+): crypto.ScryptOptions {
+  const N = getScryptCost(env);
+  return {
+    N,
+    maxmem: Math.max(32 * 1024 * 1024, 256 * N * 8),
+  };
+}
 
 export const DEFAULT_DEV_SESSION_SECRET_FILE = path.resolve(
   process.cwd(),
@@ -134,7 +182,9 @@ export function resolveSessionSecret(
 
 export async function hashPassword(plainPassword: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = (await scryptAsync(plainPassword, salt, SCRYPT_KEYLEN)).toString('hex');
+  const derived = (
+    await scryptAsync(plainPassword, salt, SCRYPT_KEYLEN, getScryptOptions())
+  ).toString('hex');
   return `scrypt$${salt}$${derived}`;
 }
 
@@ -142,14 +192,15 @@ export async function verifyPassword(
   plainPassword: string,
   storedHash: string | null,
 ): Promise<boolean> {
+  const scryptOptions = getScryptOptions();
   const parts = storedHash?.startsWith('scrypt$') ? storedHash.split('$') : null;
   if (!parts || parts.length !== 3 || !parts[1] || !parts[2]) {
     // Perform dummy scrypt work to equalize timing for unknown emails or passwordless accounts
-    await scryptAsync(plainPassword, DUMMY_SCRYPT_SALT, SCRYPT_KEYLEN);
+    await scryptAsync(plainPassword, DUMMY_SCRYPT_SALT, SCRYPT_KEYLEN, scryptOptions);
     return false;
   }
   const [, salt, hexDigest] = parts;
-  const derived = await scryptAsync(plainPassword, salt, SCRYPT_KEYLEN);
+  const derived = await scryptAsync(plainPassword, salt, SCRYPT_KEYLEN, scryptOptions);
   const expected = Buffer.from(hexDigest, 'hex');
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
@@ -398,7 +449,7 @@ export async function requireAuth(
       }
 
       const rows = await db.select().from(users).where(eq(users.id, payload.userId)).limit(1);
-      if (rows.length === 0 || !rows[0].isActive) {
+      if (rows.length === 0 || !rows[0].isActive || rows[0].role === PENDING_USER_ROLE) {
         res.status(401).json({ error: 'Account is inactive or not found.' });
         return;
       }

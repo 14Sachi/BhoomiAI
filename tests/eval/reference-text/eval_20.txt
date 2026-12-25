@@ -1,0 +1,14 @@
+SYNTHETIC LAND REVENUE EXTRACT
+CLEAN SCAN FIXTURE — NOT A REAL RECORD
+Owner Name: Mock Scan Delta
+Survey Number: SYN-200/A
+Khasra Number: SYN-20/2
+Khata Number: KH-2004
+Total Area: 6.00 Guntha
+Village: Dummykheda
+Tehsil: East Tehsil
+District: Samplezilla
+Land Type: Commercial
+Ownership Details: Leasehold Synthetic
+Mutation Number: MUT-SYN-200
+Registration Number: REG-SYN-2004

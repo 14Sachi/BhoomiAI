@@ -1,0 +1,29 @@
+{
+  "id": "eval_46",
+  "documentFile": "docs/eval_46.png",
+  "referenceTextFile": "reference-text/eval_46.txt",
+  "documentType": "scanned_image",
+  "documentKind": "sale_deed",
+  "layout": "hindi_narrative_deed",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "degraded_scan",
+  "variant": "tricky",
+  "split": "holdout",
+  "notes": "Degraded PNG scan of a Hindi sale deed.",
+  "fields": {
+    "ownerName": "पुराना विक्रेता पांच",
+    "surveyNumber": "462/2",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "2.40",
+    "areaUnit": "Acre",
+    "village": "डमीवाडी",
+    "tehsil": "पूर्व तहसील",
+    "district": "टेस्टनगर",
+    "landType": "Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "निब-4605"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "id": "eval_42",
+  "documentFile": "docs/eval_42.txt",
+  "referenceTextFile": "reference-text/eval_42.txt",
+  "documentType": "plain_text",
+  "documentKind": "sale_deed",
+  "layout": "hindi_narrative_deed",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "holdout",
+  "notes": "Hindi narrative sale deed with पुत्र/निवासी/बहक narrative phrasing and multi-label property line.",
+  "fields": {
+    "ownerName": "नमूना विक्रेता एक",
+    "surveyNumber": null,
+    "khasraNumber": "421/2",
+    "khataNumber": null,
+    "area": "1.50",
+    "areaUnit": "Hectare",
+    "village": "नमूनाग्राम",
+    "tehsil": "परीक्षण तहसील",
+    "district": "नमूनानगर",
+    "landType": null,
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "निब-SYN-4201"
+  }
+}

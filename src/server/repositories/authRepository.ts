@@ -113,3 +113,28 @@ export async function countDocuments(): Promise<number> {
     .from(documents);
   return docCount;
 }
+
+export async function createPendingAccessRequest(params: {
+  uid: string;
+  email: string;
+  fullName: string;
+  department: string;
+  passwordHash: string;
+}) {
+  // Always insert inactive with no usable role; never overwrite an existing email row.
+  const [created] = await db
+    .insert(users)
+    .values({
+      uid: params.uid,
+      email: params.email,
+      fullName: params.fullName,
+      role: 'pending',
+      department: params.department,
+      passwordHash: params.passwordHash,
+      authProvider: 'local',
+      isActive: false,
+    })
+    .onConflictDoNothing({ target: users.email })
+    .returning();
+  return created ?? null;
+}

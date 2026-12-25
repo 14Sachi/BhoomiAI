@@ -1,0 +1,29 @@
+{
+  "id": "eval_44",
+  "documentFile": "docs/eval_44.txt",
+  "referenceTextFile": "reference-text/eval_44.txt",
+  "documentType": "plain_text",
+  "documentKind": "sale_deed",
+  "layout": "hindi_narrative_deed",
+  "languageHint": "hin",
+  "script": "devanagari",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "holdout",
+  "notes": "Hindi narrative deed mixing unlabelled village/khasra/area sentence with labeled tehsil/district/registry lines.",
+  "fields": {
+    "ownerName": "डेमो किसान तीन",
+    "surveyNumber": null,
+    "khasraNumber": "443/3",
+    "khataNumber": null,
+    "area": "3.10",
+    "areaUnit": "Bigha",
+    "village": "उदाहरणपुर",
+    "tehsil": "मॉडल तालुका",
+    "district": "नमूनाज़िला",
+    "landType": "Unirrigated Agricultural",
+    "ownershipDetails": null,
+    "mutationNumber": null,
+    "registrationNumber": "रज-SYN-4403"
+  }
+}

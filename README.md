@@ -43,7 +43,7 @@ flowchart LR
 
 ## Prerequisites
 
-- **Node.js 22.x** (`>=22.0.0 <23`) and **npm 10+**
+- **Node.js 24.x** (`>=24.12.0 <25`) and **npm 10+**
 - **PostgreSQL 16+** (or Docker / Cloud SQL PostgreSQL)
 - **Ghostscript (`gs`)** *(optional for runtime, required for `npm test` and 300-DPI scanned PDF rasterization)*
 
@@ -94,7 +94,7 @@ flowchart LR
 
 ## Docker Setup
 
-The repository includes a multi-stage `Dockerfile` (`node:22-bookworm-slim` + `ghostscript`, running as non-root user `bhoomi` on port `3000`):
+The repository includes a multi-stage `Dockerfile` (`node:24-bookworm-slim` + `ghostscript`, `prepare-tessdata` at build time, non-root user `bhoomi`, `HEALTHCHECK` on `/api/health`, port `3000`):
 
 ```bash
 docker build -t bhoomiai .
@@ -129,6 +129,31 @@ docker run --rm -p 3000:3000 \
   -e SQL_PASSWORD="your-db-password" \
   bhoomiai
 ```
+
+## Optional Local OCR Sidecar (`PaddleOCR-VL-1.6`)
+
+Because OCR noise accounts for **74.0%** of end-to-end field errors on the 54-document synthetic corpus (77 of 104 errors), BhoomiAI supports an optional local FastAPI sidecar running `PaddlePaddle/PaddleOCR-VL-1.6` (`services/ocr-sidecar/`). **Tesseract stays the default first tier and universal fallback** — if the sidecar is unconfigured or stops, uploads complete via Tesseract and record `local_vlm_unavailable` in `ocrFailureReason`.
+
+- **Windows (PowerShell):**
+  ```powershell
+  cd services/ocr-sidecar
+  python -m venv .venv
+  .\.venv\Scripts\Activate.ps1
+  pip install -r requirements.txt
+  uvicorn main:app --host 127.0.0.1 --port 8001
+  ```
+- **Docker (CPU or GPU):**
+  ```bash
+  docker build -t bhoomi-ocr-sidecar services/ocr-sidecar
+  docker run --rm -p 8001:8001 bhoomi-ocr-sidecar          # CPU
+  docker run --rm --gpus all -p 8001:8001 bhoomi-ocr-sidecar # NVIDIA GPU
+  ```
+- **Enable in BhoomiAI:** set `OCR_SIDECAR_URL=http://127.0.0.1:8001` (and optionally `OCR_TIER_ORDER=tesseract,local_vlm,vision`) in `.env`. Sidecar status is exposed under `ocrSidecar` in `GET /api/health`.
+- **Measured seconds/page:** PyTorch, `transformers`, Docker, GPU hardware, and `PaddleOCR-VL-1.6` weights are **not** available in the build sandbox, so real-model seconds/page is not pre-filled here. Measure it on your host with:
+  ```bash
+  OCR_SIDECAR_URL=http://127.0.0.1:8001 npm run eval
+  ```
+See [services/ocr-sidecar/README.md](services/ocr-sidecar/README.md) for authentication, memory requirements, and API details.
 
 ## Verification & Test Commands
 
@@ -166,6 +191,11 @@ npm audit --omit=dev --audit-level=high  # Audit production dependencies
 | `VITE_FIREBASE_*` | Optional (Google Sign-In UI) | `""` | Firebase Web SDK config exposed to the Vite frontend bundle. |
 | `GEMINI_API_KEY` | Optional | `""` | API key for Gemini Vision OCR escalation tier. |
 | `GEMINI_VISION_MODEL` | Optional | `""` | Model ID (e.g. `gemini-2.5-flash`) validated at startup; falls back to local-only OCR on failure. |
+| `OCR_SIDECAR_URL` | Optional | `""` | Base URL for the optional local PaddleOCR-VL-1.6 FastAPI sidecar (e.g. `http://127.0.0.1:8001`). When unset or unreachable, uploads fall back to Tesseract. |
+| `OCR_TIER_ORDER` | No | `tesseract,local_vlm,vision` | Comma-separated OCR tier order used by `hybrid_tiered` routing. |
+| `OCR_SIDECAR_TIMEOUT_MS` | No | `60000` | Per-request timeout (ms) when calling `POST /ocr` on the local VLM sidecar. |
+| `OCR_SIDECAR_RETRIES` | No | `2` | Retry count with exponential backoff on transient sidecar failures (network / 5xx / 429). |
+| `OCR_SIDECAR_API_KEY` | Optional | `""` | Shared secret sent as `X-Sidecar-Key` when the sidecar enables header authentication. |
 | `DISABLE_HMR` | No | `false` | Disables Vite HMR/file watching in headless/proxied dev environments. |
 
 ## Role & Permission Matrix
@@ -196,62 +226,33 @@ npm audit --omit=dev --audit-level=high  # Audit production dependencies
 
 Full deterministic evaluation output is committed in [docs/eval-results.md](docs/eval-results.md) and regenerated via `npm run eval` (`scripts/eval.ts`). No timestamps or wall-clock runtimes are embedded in the report.
 
-### Dataset Description
+### Dataset Description (Synthetic Only)
 
-- **Corpus:** 36 synthetic Indian land-record documents in `tests/eval/` (fixed generator seed `20261220`, zero real personal data).
-- **Quality mix:** 16 digital text files, 10 clean PNG scans, and 10 degraded PNG scans (skew, blur, faded ink, speckles, JPEG compression artifacts, and downscaling).
-- **Script mix:** 18 English (Latin), 16 Hindi/Devanagari (including Devanagari numerals `०-९`), and 2 bilingual English+Devanagari records.
-- **Split:** 24 `eval` / 12 `holdout` (deterministic split from seed `20261220`).
-- **Fields:** All 13 `LAND_FIELD_ORDER` fields (`422` labeled non-null instances; `468` total slots).
-- **Extractor integrity:** `src/pipeline/extractor.ts` was **not** tuned to this evaluation set.
+- **Corpus:** **54 synthetic Indian land-record documents** in `tests/eval/` (fixed generator seed `20261220`, manifest `v1.1.0`, **synthetic data only — zero real personal data**). Exact source strings are stored in `tests/eval/reference-text/` to isolate OCR errors from extraction errors.
+- **Document kinds:** 41 `land_record_extract`, 13 `sale_deed`.
+- **Layout mix:** 36 standard labeled extracts, 5 English narrative sale deeds, 5 Hindi narrative deeds, 4 multi-label-per-line sheets (spaces/tabs), and 4 stamp-paper header noise pages.
+- **Quality mix:** 26 digital text files, 14 clean PNG scans, and 14 degraded PNG scans (skew, blur, faded ink, speckles, JPEG compression artifacts, and downscaling).
+- **Script mix:** 28 English (Latin), 23 Hindi/Devanagari (including Devanagari numerals `०-९`), and 3 bilingual English+Devanagari records.
+- **Split:** 36 `eval` / 18 `holdout` (assigned deterministically from fixed seeds).
+- **Fields:** All 13 `LAND_FIELD_ORDER` fields (`587` labeled non-null instances; `702` total slots), plus supplementary sale-deed `buyerName` / `ownerRelation` reporting.
+- **Extractor integrity:** `src/pipeline/extractor.ts` was **not** modified for this evaluation.
 
-### Mode Comparison
+### Separated Error Metrics (`tesseract`)
 
-| Mode | Status | Micro P | Micro R | Micro F1 | Macro F1 | Exact (Labeled) | Norm (Labeled) | Notes |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `local_only` | Ran | 89.7% | 80.3% | 84.8% | 84.7% | 79.4% | 80.3% | Local Tesseract/text path |
-| `hybrid_tiered` | Ran | 89.7% | 80.3% | 84.8% | 84.7% | 79.4% | 80.3% | No vision model active; ran local path |
-| `vision_first` | Skipped | — | — | — | — | — | — | `GEMINI_VISION_MODEL` is not set |
+| Stage | Metric | Value | Detail |
+| --- | --- | ---: | --- |
+| **1. OCR Error Rate** | CER / WER | 5.9% / 11.9% | 1,135/19,329 char edits; 325/2,740 word edits |
+| **2. Extraction Error Rate** (Oracle / Perfect OCR) | Field Err (`1 − Norm`) | 4.6% | Micro F1: 96.6% (560/587 labeled; 27 errors) |
+| **3. End-to-End Error Rate** (OCR + Extraction) | Field Err (`1 − Norm`) | 17.7% | Micro F1: 86.1%, Macro F1: 85.7% (483/587 labeled; 104 errors) |
+| **OCR-Induced Drop** (E2E − Extraction) | Added Field Err | +13.1 pp | **77 / 104 (74.0%)** of E2E errors are OCR-induced |
 
-### Per-Field Performance (`local_only` & `hybrid_tiered`)
+*(By document kind: `land_record_extract` `18.9%` E2E vs `3.4%` oracle (`+15.5 pp`); `sale_deed` `12.6%` E2E vs `9.9%` oracle (`+2.7 pp`). By quality: `degraded_scan` `49.1%` E2E vs `1.9%` oracle; `clean_scan` `3.1%` vs `1.9%`; `digital_text` `7.8%` vs `7.8%`. Full breakdowns and calibration tables are in [docs/eval-results.md](docs/eval-results.md).)*
 
-| Field | TP | FP | FN | TN | Precision | Recall | F1 | Exact Match | Norm Match |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ownerName` | 29 | 4 | 7 | 0 | 87.9% | 80.6% | 84.1% | 77.8% | 80.6% |
-| `surveyNumber` | 27 | 4 | 8 | 1 | 87.1% | 77.1% | 81.8% | 77.1% | 77.1% |
-| `khasraNumber` | 23 | 1 | 5 | 8 | 95.8% | 82.1% | 88.5% | 78.6% | 82.1% |
-| `khataNumber` | 24 | 3 | 6 | 6 | 88.9% | 80.0% | 84.2% | 80.0% | 80.0% |
-| `area` | 31 | 2 | 5 | 0 | 93.9% | 86.1% | 89.9% | 86.1% | 86.1% |
-| `areaUnit` | 32 | 0 | 4 | 0 | 100.0% | 88.9% | 94.1% | 88.9% | 88.9% |
-| `village` | 27 | 3 | 8 | 1 | 90.0% | 77.1% | 83.1% | 74.3% | 77.1% |
-| `tehsil` | 25 | 4 | 8 | 3 | 86.2% | 75.8% | 80.6% | 75.8% | 75.8% |
-| `district` | 30 | 3 | 6 | 0 | 90.9% | 83.3% | 87.0% | 83.3% | 83.3% |
-| `landType` | 24 | 7 | 10 | 2 | 77.4% | 70.6% | 73.8% | 70.6% | 70.6% |
-| `ownershipDetails` | 21 | 4 | 5 | 10 | 84.0% | 80.8% | 82.4% | 76.9% | 80.8% |
-| `mutationNumber` | 24 | 1 | 5 | 7 | 96.0% | 82.8% | 88.9% | 82.8% | 82.8% |
-| `registrationNumber` | 22 | 3 | 6 | 8 | 88.0% | 78.6% | 83.0% | 78.6% | 78.6% |
-| **Micro Total** | **339** | **39** | **83** | **46** | **89.7%** | **80.3%** | **84.8%** | **79.4%** | **80.3%** |
-| **Macro Average** | — | — | — | — | **89.7%** | **80.3%** | **84.7%** | **79.3%** | **80.3%** |
+### Synthetic Dataset Limitations
 
-### Slice & Calibration Summary (`local_only`)
-
-| Group | Slice | Docs | Mean OCR Conf | Micro F1 | Norm Match |
-| --- | --- | ---: | ---: | ---: | ---: |
-| Quality | `digital_text` | 16 | 96.0% | 96.2% | 93.7% |
-| Quality | `clean_scan` | 10 | 92.4% | 96.8% | 96.8% |
-| Quality | `degraded_scan` | 10 | 62.6% | 52.6% | 45.2% |
-| Script | `latin` | 18 | 86.9% | 87.1% | 82.2% |
-| Script | `devanagari` | 16 | 83.1% | 80.6% | 76.5% |
-| Script | `bilingual` | 2 | 96.0% | 97.7% | 95.5% |
-| Split | `eval` / `holdout` | 24 / 12 | 84.0% / 89.1% | 82.1% / 89.9% | 76.8% / 87.3% |
-
-**Calibration (weighted ECE: 4.9 pp):** `high` tier (25 docs, mean pred `93.4%` vs observed `97.3%`, `-3.9 pp`); `medium` tier (4 docs, `77.5%` vs `69.2%`, `+8.3 pp`); `low` tier (7 docs, `24.6%` vs `18.1%`, `+6.6 pp`).
-
-### Evaluation Limitations
-
-- **Synthetic scans vs. real deeds:** PNG scans are rendered digitally with `sharp` + SVG (`DejaVu Sans` / `Noto Sans Devanagari`) and synthetic degradations; they do not model handwriting, crumpled shadows, rubber-stamp overlays, multi-page sale deeds, or real phone-camera distortion.
-- **Vision tier skipped:** `vision_first` (and vision escalation inside `hybrid_tiered`) requires both `GEMINI_API_KEY` and `GEMINI_VISION_MODEL` to be configured and validated; without a vision model, `hybrid_tiered` falls back to the same local path as `local_only`.
-- **Small sample size & duplicate context:** 36 documents (12 `holdout`) provide regression visibility rather than tight confidence intervals, and `validateLandRecord` is invoked with no existing database records so duplicate detection is not evaluated here.
+- **Synthetic vs. real-world documents:** All 54 evaluation documents are **synthetic** (generated with fake names, identifiers, and addresses; zero real personal data). PNG scans are rendered digitally with `sharp` + SVG (`DejaVu Sans` / `Noto Sans Devanagari`) and synthetic degradations. They do not capture handwriting, crumpled paper shadows, inked rubber-stamp overlays, multi-page PDF deeds, faded thermal receipts, skew > 3°, or real mobile-camera perspective distortion.
+- **Optional tiers skipped when unconfigured:** `local_vlm` requires a running `OCR_SIDECAR_URL` reporting `ready`; `vision` requires both `GEMINI_API_KEY` and `GEMINI_VISION_MODEL` to be configured and validated.
+- **Small sample size & duplicate context:** 54 documents (18 `holdout`) provide regression visibility and layout-level diagnostics rather than narrow confidence intervals, and `validateLandRecord` is invoked with no existing database records so duplicate detection is not evaluated here.
 
 ## Known Limitations
 

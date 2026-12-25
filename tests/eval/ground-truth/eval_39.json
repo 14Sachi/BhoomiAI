@@ -1,0 +1,31 @@
+{
+  "id": "eval_39",
+  "documentFile": "docs/eval_39.txt",
+  "referenceTextFile": "reference-text/eval_39.txt",
+  "documentType": "plain_text",
+  "documentKind": "sale_deed",
+  "layout": "english_narrative_deed",
+  "languageHint": "eng",
+  "script": "latin",
+  "quality": "digital_text",
+  "variant": "tricky",
+  "split": "eval",
+  "notes": "English conveyance deed using BETWEEN/AND and explicit Encumbrance Details label.",
+  "fields": {
+    "ownerName": "ANIL DEMO THREE",
+    "surveyNumber": "SYN-390/4",
+    "khasraNumber": null,
+    "khataNumber": null,
+    "area": "220.00",
+    "areaUnit": "Sq. Meter",
+    "village": "Conveygram",
+    "tehsil": "Model Taluka",
+    "district": "Mockpur",
+    "landType": null,
+    "ownershipDetails": "Free from all encumbrances",
+    "mutationNumber": "MUT-SYN-390",
+    "registrationNumber": "REG-SYN-3903"
+  },
+  "buyerName": "KAVITA MODEL THREE",
+  "ownerRelation": "S/o R. DEMO"
+}

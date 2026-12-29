@@ -24,7 +24,7 @@ import {
   type LocalVlmOcrResponse,
   type OcrTierName,
 } from './localVlmClient.ts';
-import { classifyOcrFailureReason, encodeOcrFailureInfo } from './ocrFailure.ts';
+import { classifyOcrFailureReason, encodeOcrFailureInfo, encodeOcrWarningInfo } from './ocrFailure.ts';
 import { preprocessImageBuffer } from './preprocessor.ts';
 import { ensureTessdataDownloaded, resolveTessdataDir } from './tessdataManager.ts';
 
@@ -1227,7 +1227,7 @@ export async function runOcrEngine(
           processingTimeMs: Math.max(1, Date.now() - startedAt),
           errorInfo:
             combinedText.length > 0 && resolvedFailureReason
-              ? encodeOcrFailureInfo(resolvedFailureReason, baseErrorInfo)
+              ? encodeOcrWarningInfo(resolvedFailureReason, baseErrorInfo)
               : baseErrorInfo,
           failureReason: resolvedFailureReason,
           warning: warningNote,
@@ -1470,7 +1470,7 @@ export async function runOcrEngine(
         processingTimeMs: Math.max(1, Date.now() - startedAt),
         errorInfo:
           combinedText.length > 0 && resolvedFailureReason
-            ? encodeOcrFailureInfo(resolvedFailureReason, baseErrorInfo)
+            ? encodeOcrWarningInfo(resolvedFailureReason, baseErrorInfo)
             : baseErrorInfo,
         failureReason: resolvedFailureReason,
         warning: warningNote,
@@ -1555,7 +1555,7 @@ export async function runOcrEngine(
               .join(' ');
     const errorInfo =
       res.rawText.length > 0 && resolvedFailureReason
-        ? encodeOcrFailureInfo(resolvedFailureReason, baseErrorInfo)
+        ? encodeOcrWarningInfo(resolvedFailureReason, baseErrorInfo)
         : baseErrorInfo;
 
     return {

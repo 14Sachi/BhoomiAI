@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../context/I18nContext.tsx';
 import { formatConfidenceDisplay } from '../pipeline/confidenceDisplay.ts';
+import { getOcrNotice } from '../pipeline/ocrFailure.ts';
 import type {
   ConfidenceTier,
   OcrFailureReason,
@@ -423,5 +424,53 @@ export function ConfirmDialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Single renderer for OCR conditions, used on every screen so the wording never differs.
+ * - error: OCR produced nothing usable ("OCR failed: ..."), shown in red with the technical detail.
+ * - warning: OCR succeeded but degraded (for example a fallback to Tesseract); neutral amber text,
+ *   with the technical reason available as a tooltip.
+ */
+export function OcrNoticeText({
+  failureReason,
+  errorInfo,
+  ocrStatus,
+  processingStatus,
+  variant = 'inline',
+  show = 'all',
+}: {
+  failureReason?: OcrFailureReason | null;
+  errorInfo?: string | null;
+  ocrStatus?: string | null;
+  processingStatus?: string | null;
+  variant?: 'inline' | 'box';
+  show?: 'all' | 'warning';
+}) {
+  const notice = getOcrNotice({ failureReason, errorInfo, ocrStatus, processingStatus });
+  if (!notice) return null;
+  if (show === 'warning' && notice.severity !== 'warning') return null;
+
+  const isError = notice.severity === 'error';
+  const tone = isError
+    ? variant === 'box'
+      ? 'text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded p-2.5'
+      : 'text-[#B91C1C]'
+    : variant === 'box'
+      ? 'text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded p-2.5'
+      : 'text-[#92400E]';
+
+  return (
+    <p
+      className={`text-xs font-normal mt-0.5 ${tone}`}
+      title={notice.detail ?? undefined}
+      data-ocr-notice={notice.severity}
+    >
+      {notice.text}
+      {isError && notice.detail ? (
+        <span className="text-[#7F1D1D]"> {'\u2014'} {notice.detail}</span>
+      ) : null}
+    </p>
   );
 }

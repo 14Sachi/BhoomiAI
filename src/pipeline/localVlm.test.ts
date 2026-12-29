@@ -11,7 +11,7 @@ import {
   validateSidecarBaseUrl,
 } from './localVlmClient.ts';
 import { runOcrEngine } from './ocrEngine.ts';
-import { parseOcrFailureReason } from './ocrFailure.ts';
+import { parseOcrFailureReason, getOcrNotice } from './ocrFailure.ts';
 
 async function createSamplePng(): Promise<Buffer> {
   const svg = `
@@ -247,6 +247,16 @@ describe('runOcrEngine local_vlm integration & fallback', () => {
       assert.equal(res.failureReason, 'local_vlm_unavailable');
       assert.equal(parseOcrFailureReason(res.errorInfo, res.processingStatus), 'local_vlm_unavailable');
       assert.match(res.warning ?? '', /Local VLM sidecar unavailable/i);
+      // A successful Tesseract fallback must be worded as a warning, never as "OCR failed".
+      assert.doesNotMatch(res.errorInfo ?? '', /OCR failed/i);
+      const notice = getOcrNotice({
+        failureReason: res.failureReason,
+        errorInfo: res.errorInfo,
+        ocrStatus: res.processingStatus,
+        processingStatus: 'completed',
+      });
+      assert.equal(notice?.severity, 'warning');
+      assert.equal(notice?.text, 'Local OCR model unavailable; read with Tesseract');
     } finally {
       if (prevUrl === undefined) delete process.env['OCR_SIDECAR_URL'];
       else process.env['OCR_SIDECAR_URL'] = prevUrl;

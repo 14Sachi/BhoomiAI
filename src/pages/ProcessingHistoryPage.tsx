@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, RefreshCw, Search } from 'lucide-react';
 import {
   ConfidenceText,
+  OcrNoticeText,
   PipelineStageProgress,
   ValidationStatusText,
   VerificationStatusText,
@@ -384,9 +385,16 @@ export function ProcessingHistoryPage() {
                           {formatDateTime(doc.createdAt)}
                         </span>
                       </p>
-                      {doc.errorMessage && (
+                      {doc.ocrFailureReason || doc.ocrStatus || doc.ocrErrorInfo ? (
+                        <OcrNoticeText
+                          failureReason={doc.ocrFailureReason}
+                          errorInfo={doc.ocrErrorInfo ?? doc.errorMessage}
+                          ocrStatus={doc.ocrStatus}
+                          processingStatus={doc.processingStatus}
+                        />
+                      ) : doc.errorMessage ? (
                         <p className="text-xs text-[#B91C1C] mt-0.5">{doc.errorMessage}</p>
-                      )}
+                      ) : null}
                     </td>
                     <td className="py-3 px-4 font-mono tabular-nums text-xs text-[#334155] whitespace-nowrap">
                       <div>{doc.documentType}</div>

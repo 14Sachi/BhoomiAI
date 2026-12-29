@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   ConfidenceText,
+  OcrNoticeText,
   PipelineStageProgress,
   ValidationStatusText,
   VerificationStatusText,
@@ -561,11 +562,19 @@ export function UploadPage() {
                   <tr key={`${item.originalFilename}-${idx}`} className="hover:bg-[#FAFBFB]">
                     <td className="py-3 px-4 font-medium text-[#0F1D2B]">
                       {item.originalFilename}
-                      {item.errorMessage && (
+                      {item.accepted &&
+                      (item.ocrFailureReason || item.ocrStatus || item.ocrErrorInfo) ? (
+                        <OcrNoticeText
+                          failureReason={item.ocrFailureReason}
+                          errorInfo={item.ocrErrorInfo ?? item.errorMessage}
+                          ocrStatus={item.ocrStatus}
+                          processingStatus={item.processingStatus}
+                        />
+                      ) : item.errorMessage ? (
                         <p className="text-xs text-[#B91C1C] font-normal mt-0.5">
                           {item.errorMessage}
                         </p>
-                      )}
+                      ) : null}
                     </td>
                     <td className="py-3 px-4 text-xs text-[#4B5B6B] font-mono tabular-nums whitespace-nowrap">
                       {item.accepted

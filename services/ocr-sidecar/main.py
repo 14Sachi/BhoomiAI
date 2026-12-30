@@ -11,6 +11,7 @@ import hmac
 import math
 import os
 import re
+import threading
 import time
 from contextlib import asynccontextmanager
 from io import BytesIO
@@ -32,6 +33,7 @@ _state: dict[str, Any] = {
     "processor": None,
     "torch": None,
     "device": "cpu",
+    "loading": False,
     "model_loaded": False,
     "load_error": None,
 }
@@ -53,58 +55,65 @@ def _detect_device(torch_mod: Any) -> str:
 
 
 def _load_model() -> None:
+    _state["loading"] = True
+    _state["load_error"] = None
     try:
-        import torch  # type: ignore[import-not-found]
-        from transformers import AutoProcessor  # type: ignore[import-not-found]
-
         try:
-            from transformers import AutoModelForImageTextToText as AutoVlmModel  # type: ignore[import-not-found]
-        except ImportError:
-            from transformers import AutoModelForVision2Seq as AutoVlmModel  # type: ignore[import-not-found]
-    except ImportError as exc:
-        _state["load_error"] = f"Missing ML dependency: {exc}"
-        print(f"[ocr-sidecar] Startup error: {_state['load_error']}", flush=True)
-        return
+            import torch  # type: ignore[import-not-found]
+            from transformers import AutoProcessor  # type: ignore[import-not-found]
 
-    device = _detect_device(torch)
-    _state["torch"] = torch
-    _state["device"] = device
-    dtype = torch.bfloat16 if device == "cuda" else torch.float32
+            try:
+                from transformers import AutoModelForImageTextToText as AutoVlmModel  # type: ignore[import-not-found]
+            except ImportError:
+                from transformers import AutoModelForVision2Seq as AutoVlmModel  # type: ignore[import-not-found]
+        except ImportError as exc:
+            _state["load_error"] = f"Missing ML dependency: {exc}"
+            print(f"[ocr-sidecar] Startup error: {_state['load_error']}", flush=True)
+            return
 
-    started = time.perf_counter()
-    print(f"[ocr-sidecar] Loading model '{MODEL_ID}' on device '{device}'...", flush=True)
-    try:
-        processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
+        device = _detect_device(torch)
+        _state["torch"] = torch
+        _state["device"] = device
+        dtype = torch.bfloat16 if device == "cuda" else torch.float32
+
+        started = time.perf_counter()
+        print(f"[ocr-sidecar] Loading model '{MODEL_ID}' on device '{device}'...", flush=True)
         try:
-            model = AutoVlmModel.from_pretrained(
-                MODEL_ID,
-                trust_remote_code=True,
-                dtype=dtype,
-            ).to(device)
-        except TypeError:
-            model = AutoVlmModel.from_pretrained(
-                MODEL_ID,
-                trust_remote_code=True,
-                torch_dtype=dtype,
-            ).to(device)
-        model.eval()
-        _state["processor"] = processor
-        _state["model"] = model
-        _state["model_loaded"] = True
-        _state["load_error"] = None
-        elapsed = time.perf_counter() - started
-        print(f"[ocr-sidecar] Model ready on '{device}' in {elapsed:.1f}s.", flush=True)
-    except Exception as exc:  # noqa: BLE001
-        _state["model_loaded"] = False
-        _state["load_error"] = f"{type(exc).__name__}: {exc}"
-        print(f"[ocr-sidecar] Failed to load model '{MODEL_ID}': {_state['load_error']}", flush=True)
+            processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
+            try:
+                model = AutoVlmModel.from_pretrained(
+                    MODEL_ID,
+                    trust_remote_code=True,
+                    dtype=dtype,
+                ).to(device)
+            except TypeError:
+                model = AutoVlmModel.from_pretrained(
+                    MODEL_ID,
+                    trust_remote_code=True,
+                    torch_dtype=dtype,
+                ).to(device)
+            model.eval()
+            _state["processor"] = processor
+            _state["model"] = model
+            _state["model_loaded"] = True
+            _state["load_error"] = None
+            elapsed = time.perf_counter() - started
+            print(f"[ocr-sidecar] Model ready on '{device}' in {elapsed:.1f}s.", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            _state["model_loaded"] = False
+            _state["load_error"] = f"{type(exc).__name__}: {exc}"
+            print(f"[ocr-sidecar] Failed to load model '{MODEL_ID}': {_state['load_error']}", flush=True)
+    finally:
+        _state["loading"] = False
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if os.environ.get("OCR_SIDECAR_SKIP_MODEL_LOAD", "").strip().lower() != "true":
-        _load_model()
+        loader = threading.Thread(target=_load_model, name="paddleocr-vl-loader", daemon=True)
+        loader.start()
     yield
+    _state["loading"] = False
     _state["model"] = None
     _state["processor"] = None
     _state["model_loaded"] = False
@@ -206,15 +215,20 @@ def _parse_lines_and_boxes(
 @app.get("/health")
 def health() -> dict[str, Any]:
     loaded = bool(_state["model_loaded"])
+    loading = bool(_state["loading"])
+    status = "ready" if loaded else "loading" if loading else "degraded"
     payload: dict[str, Any] = {
-        "status": "ready" if loaded else "degraded",
+        "status": status,
         "model": MODEL_ID,
         "device": _state["device"],
         "modelLoaded": loaded,
+        "loading": loading,
         "ready": loaded,
     }
     if _state["load_error"]:
         payload["error"] = str(_state["load_error"])[:300]
+    elif loading:
+        payload["message"] = "Model is downloading/loading in the background."
     return payload
 
 
@@ -228,6 +242,8 @@ async def ocr_image(
     _verify_api_key(x_sidecar_key)
 
     if not _state["model_loaded"] or _state["model"] is None or _state["processor"] is None:
+        if _state["loading"]:
+            raise HTTPException(status_code=503, detail="OCR model is still loading.")
         detail = _state["load_error"] or "OCR model is not loaded."
         raise HTTPException(status_code=503, detail=str(detail)[:300])
 

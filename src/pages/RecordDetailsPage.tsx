@@ -5,7 +5,6 @@ import {
   ConfidenceText,
   SeverityText,
   ValidationStatusText,
-  OcrNoticeText,
   VerificationStatusText,
   formatActionLabel,
   formatBytes,
@@ -520,13 +519,17 @@ export function RecordDetailsPage() {
                 )}
                 <span>Time: {record.ocr.processingTimeMs}ms</span>
               </div>
-              <OcrNoticeText
-                variant="box"
-                failureReason={record.ocr.failureReason ?? record.ocrFailureReason}
-                errorInfo={record.ocr.errorInfo ?? record.document.errorMessage}
-                ocrStatus={record.ocr.processingStatus}
-                processingStatus={record.document.processingStatus}
-              />
+              {record.ocr.errorInfo && (
+                <p
+                  className={`text-xs p-2.5 rounded border ${
+                    record.ocr.processingStatus === 'failed'
+                      ? 'text-[#991B1B] bg-[#FEF2F2] border-[#FECACA]'
+                      : 'text-[#92400E] bg-[#FFFBEB] border-[#FDE68A]'
+                  }`}
+                >
+                  {record.ocr.errorInfo}
+                </p>
+              )}
               <pre
                 tabIndex={0}
                 aria-label={t('detail.ocrTitle')}

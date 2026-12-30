@@ -12,7 +12,6 @@ import {
 import {
   ConfidenceText,
   ConfirmDialog,
-  OcrNoticeText,
   SeverityText,
   ValidationStatusText,
   VerificationStatusText,
@@ -325,13 +324,6 @@ export function VerificationWorkspacePage() {
                 : t('upload.kindExtract')}
             </span>
           </div>
-          <OcrNoticeText
-            show="warning"
-            failureReason={record.ocr?.failureReason ?? record.ocrFailureReason}
-            errorInfo={record.ocr?.errorInfo ?? record.document.errorMessage}
-            ocrStatus={record.ocr?.processingStatus ?? record.ocrStatus}
-            processingStatus={record.document.processingStatus}
-          />
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -590,13 +582,17 @@ export function VerificationWorkspacePage() {
                       <span aria-hidden="true">·</span>
                       <span>{record.ocr.wordCount} words</span>
                     </div>
-                    <OcrNoticeText
-                      variant="box"
-                      failureReason={record.ocr.failureReason ?? record.ocrFailureReason}
-                      errorInfo={record.ocr.errorInfo ?? record.document.errorMessage}
-                      ocrStatus={record.ocr.processingStatus}
-                      processingStatus={record.document.processingStatus}
-                    />
+                    {record.ocr.errorInfo && (
+                      <p
+                        className={`p-2.5 rounded border text-xs ${
+                          record.ocr.processingStatus === 'failed'
+                            ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                            : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+                        }`}
+                      >
+                        {record.ocr.errorInfo}
+                      </p>
+                    )}
                     <pre
                       tabIndex={0}
                       aria-label={t('workspace.tabOcr')}

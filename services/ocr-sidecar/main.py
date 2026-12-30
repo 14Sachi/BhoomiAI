@@ -55,7 +55,12 @@ def _detect_device(torch_mod: Any) -> str:
 def _load_model() -> None:
     try:
         import torch  # type: ignore[import-not-found]
-        from transformers import AutoModelForVision2Seq, AutoProcessor  # type: ignore[import-not-found]
+        from transformers import AutoProcessor  # type: ignore[import-not-found]
+
+        try:
+            from transformers import AutoModelForImageTextToText as AutoVlmModel  # type: ignore[import-not-found]
+        except ImportError:
+            from transformers import AutoModelForVision2Seq as AutoVlmModel  # type: ignore[import-not-found]
     except ImportError as exc:
         _state["load_error"] = f"Missing ML dependency: {exc}"
         print(f"[ocr-sidecar] Startup error: {_state['load_error']}", flush=True)
@@ -70,11 +75,18 @@ def _load_model() -> None:
     print(f"[ocr-sidecar] Loading model '{MODEL_ID}' on device '{device}'...", flush=True)
     try:
         processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
-        model = AutoModelForVision2Seq.from_pretrained(
-            MODEL_ID,
-            trust_remote_code=True,
-            torch_dtype=dtype,
-        ).to(device)
+        try:
+            model = AutoVlmModel.from_pretrained(
+                MODEL_ID,
+                trust_remote_code=True,
+                dtype=dtype,
+            ).to(device)
+        except TypeError:
+            model = AutoVlmModel.from_pretrained(
+                MODEL_ID,
+                trust_remote_code=True,
+                torch_dtype=dtype,
+            ).to(device)
         model.eval()
         _state["processor"] = processor
         _state["model"] = model
